@@ -330,6 +330,15 @@ test('status reads the disk and asks nobody', async t => {
   assert.deepEqual([s.packages[0].state, s.waiting.packages.map(p => p.name), s.warnings.length, board.asked.length], ['edited', ['harbour'], 1, asked]);
 });
 
+test('a no is told, so that nothing with a newer version passes for current', async t => {
+  const board = await fakeBoard(t), c = await computer(board);
+  board.give('orchard', PACK);
+  await c.client.sync();
+  board.give('orchard', {...PACK, 'notes.md': 'new'}, {version: 2, yes: false, no: true});
+  const r = await c.client.sync();
+  assert.deepEqual([r.packages[0].version, r.waiting.packages, r.waiting.declined.map(p => [p.name, p.version])], [1, [], [['orchard', 2]]]);
+});
+
 test('a copied home on another disk or a linked skills folder still works', async t => {
   const board = await fakeBoard(t), c = await computer(board, {agents: ['codex', 'cursor']});
   const shared = temp('shared');

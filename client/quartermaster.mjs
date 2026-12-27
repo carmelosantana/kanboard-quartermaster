@@ -97,7 +97,7 @@ function showSync(r) {
     ...showWaiting(r), ...r.warnings.map(w => 'Note: ' + w),
   ];
 }
-const showWaiting = r => r.waiting.packages.length ? [`${r.waiting.packages.length} waiting for your yes: ${r.waiting.packages.map(p => p.name + (p.project ? ` (${p.project})` : '')).join(', ')}`, `Look at them here: ${r.waiting.url}`] : [];
+const showWaiting = r => [...r.waiting.declined.map(p => `${p.name}: you said no to version ${p.version}`), ...(r.waiting.packages.length ? [`${r.waiting.packages.length} waiting for your yes: ${r.waiting.packages.map(p => p.name + (p.project ? ` (${p.project})` : '')).join(', ')}`, `Look at them here: ${r.waiting.url}`] : [])];
 
 function showStatus(r) {
   return [

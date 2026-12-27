@@ -532,9 +532,13 @@ export class Client {
   // Telling
 
   /** Released versions that wait for this person's yes. The yes itself is given on Kanboard or in Beige Code. */
+  /** Released versions without a yes: the ones nobody answered yet, and the ones that got a no. */
   waiting(lock = this.state.lock()) {
-    const seen = new Set();
-    return {url: lock.set.waiting_url ?? '', packages: (lock.set.entries ?? []).filter(e => e.offered && e.decision === '' && !seen.has(e.package_id) && seen.add(e.package_id)).map(e => ({package_id: e.package_id, name: e.name, version: e.offered.version, project: e.project}))};
+    const offered = said => {
+      const seen = new Set();
+      return (lock.set.entries ?? []).filter(e => e.offered && e.decision === said && !seen.has(e.package_id) && seen.add(e.package_id)).map(e => ({package_id: e.package_id, name: e.name, version: e.offered.version, project: e.project}));
+    };
+    return {url: lock.set.waiting_url ?? '', packages: offered(''), declined: offered('no')};
   }
 
   #report(ctx, lock, failed) {

@@ -25,9 +25,9 @@ export async function fakeBoard(t) {
     return hash;
   };
   /** Offers and installs a version, as if the person had said yes. */
-  board.give = (name, files, {id = 1, version = 1, project = 0, projectName = '', agents = {only: [], not: []}, yes = true, install} = {}) => {
+  board.give = (name, files, {id = 1, version = 1, project = 0, projectName = '', agents = {only: [], not: []}, yes = true, no = false, install} = {}) => {
     const tree = board.tree(files);
-    const entry = {package_id: id, name, project_id: project, project: projectName, required: false, agents, offered: {version, tree}, decision: yes ? 'yes' : '', install: yes ? {version, tree, owner: 'board', source: '', commit: '', ...install} : board.entries.find(e => e.package_id === id && e.project_id === project)?.install ?? null, recalled: []};
+    const entry = {package_id: id, name, project_id: project, project: projectName, required: false, agents, offered: {version, tree}, decision: yes ? 'yes' : no ? 'no' : '', install: yes ? {version, tree, owner: 'board', source: '', commit: '', ...install} : board.entries.find(e => e.package_id === id && e.project_id === project)?.install ?? null, recalled: []};
     board.entries = [...board.entries.filter(e => e.package_id !== id || e.project_id !== project), entry];
     board.number++;
     return tree;
