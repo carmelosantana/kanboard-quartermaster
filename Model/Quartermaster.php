@@ -2,6 +2,7 @@
 
 namespace Kanboard\Plugin\Quartermaster\Model;
 
+use Kanboard\Plugin\Quartermaster\Net\Door;
 use Pimple\Container;
 
 /**
@@ -12,6 +13,9 @@ use Pimple\Container;
  * @property-read Access $access
  * @property-read Packages $packages
  * @property-read Service $service
+ * @property-read People $people
+ * @property-read Devices $devices
+ * @property-read Door $door
  */
 final class Quartermaster
 {
@@ -32,6 +36,9 @@ final class Quartermaster
             'access' => new Access($this),
             'packages' => new Packages($this),
             'service' => new Service($this),
+            'people' => new People($this),
+            'devices' => new Devices($this),
+            'door' => new Door($this),
         };
     }
 

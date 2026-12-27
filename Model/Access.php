@@ -14,13 +14,24 @@ use Kanboard\Core\Security\Role;
  */
 final class Access
 {
+    private int $acting = 0;
+
     public function __construct(private readonly Quartermaster $app)
     {
+    }
+
+    /** A computer with a good token acts for its person until the request ends. 0 stops that. */
+    public function act(int $user): void
+    {
+        $this->acting = $user;
     }
 
     /** The account that asks, or 0. The application token has no person behind it. */
     public function id(): int
     {
+        if ($this->acting > 0) {
+            return $this->acting;
+        }
         $c = $this->app->container;
         return isset($c['api']) && $c['api']->getUsername() === 'jsonrpc' ? 0 : (int) $c['userSession']->getId();
     }
@@ -31,11 +42,11 @@ final class Access
         return $id > 0 && $this->active($id) ? $id : throw new AccessDeniedException();
     }
 
-    /** The same, and it is a person. */
+    /** The same, and it is a person who asks, not an agent and not a computer on its own. */
     public function person(): int
     {
         $id = $this->user();
-        return $this->isAgent($id) ? throw new AccessDeniedException() : $id;
+        return $this->acting > 0 || $this->isAgent($id) ? throw new AccessDeniedException() : $id;
     }
 
     public function active(int $user): bool

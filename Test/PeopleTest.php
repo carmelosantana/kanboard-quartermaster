@@ -1,0 +1,275 @@
+<?php
+
+namespace Kanboard\Plugin\Quartermaster\Test;
+
+require_once __DIR__.'/QuartermasterTestCase.php';
+
+/** Who gets what, who said yes to it, and when a package that updates by itself asks anyway. */
+final class PeopleTest extends QuartermasterTestCase
+{
+    private function released(string $name = 'apples', int $project = 0, array $files = [], ?int $as = null): int
+    {
+        $id = $this->make($name, $project, $files, $as)['package']['id'];
+        $this->s->release($id, 1);
+        return $id;
+    }
+
+    /** What the devices of a person should have: "package scope" => version, or 0 while it waits. */
+    private function set(int $user): array
+    {
+        $out = [];
+        foreach ($this->qm->people->set($user)['entries'] as $e) {
+            $out[$e['name'].($e['project_id'] ? '@'.$e['project_id'] : '')] = $e['install']['version'] ?? 0;
+        }
+        return $out;
+    }
+
+    private function yes(int $user, int $package, ?bool $auto = null, bool $here = true): array
+    {
+        $entry = array_values(array_filter($this->qm->people->set($user)['entries'], static fn (array $e): bool => $e['package_id'] === $package))[0]['offered'];
+        $people = $this->as($user) ? $this->qm->people : null;
+        return $here ? $people->decideHere($package, $entry['version'], $entry['tree'], true, $auto) : $people->decide($package, $entry['version'], $entry['tree'], true);
+    }
+
+    public function testNothingInstallsWithoutAYes(): void
+    {
+        $id = $this->released();
+        $this->assertSame([], $this->set($this->tom));
+        $this->qm->people->assign($id, 'all', required: true);
+        $this->assertSame(['apples' => 0], $this->set($this->tom));
+        $this->yes($this->tom, $id);
+        $this->assertSame(['apples' => 1], $this->set($this->tom));
+        $this->assertSame(['apples' => 0], $this->set($this->mia), 'the yes of one person is not the yes of another');
+    }
+
+    public function testAYesIsForOneExactVersion(): void
+    {
+        $id = $this->released();
+        $this->qm->people->assign($id, 'all');
+        $this->yes($this->tom, $id);
+        $this->as($this->root)->save($id, 1, ['a.md' => 'Two']);
+        $this->assertSame(['apples' => 1], $this->set($this->tom), 'a saved version is nobody\'s business yet');
+        $this->s->release($id, 2);
+        $this->assertSame(['apples' => 1], $this->set($this->tom), 'the version they accepted stays');
+        $offered = $this->qm->people->set($this->tom)['entries'][0]['offered'];
+        $this->as($this->tom);
+        $this->refused(fn () => $this->qm->people->decideHere($id, 2, str_repeat('0', 64), true), 'changed');
+        $this->refused(fn () => $this->qm->people->decideHere($id, 1, $offered['tree'], true), 'changed');
+        $this->qm->people->decideHere($id, 2, $offered['tree'], true);
+        $this->assertSame(['apples' => 2], $this->set($this->tom));
+    }
+
+    public function testDecliningSticksForThatVersion(): void
+    {
+        $id = $this->released();
+        $this->qm->people->assign($id, 'all');
+        $tree = $this->s->version($id, 1)['tree'];
+        $this->as($this->tom);
+        $this->qm->people->decide($id, 1, $tree, false);
+        $this->assertSame('no', $this->qm->people->set($this->tom)['entries'][0]['decision']);
+        $this->assertSame(['apples' => 0], $this->set($this->tom));
+        $this->assertSame([], $this->qm->people->waiting()['packages'], 'it does not ask again');
+        $this->as($this->root)->save($id, 1, ['a.md' => 'Two']);
+        $this->s->release($id, 2);
+        $this->as($this->tom);
+        $this->assertSame(['apples'], array_column($this->qm->people->waiting()['packages'], 'name'), 'the next version asks');
+        $this->yes($this->tom, $id);
+        $this->assertSame(['apples' => 2], $this->set($this->tom));
+    }
+
+    public function testAnAgentNeverSaysYesAndWhatRunsIsAcceptedOnlyOnKanboard(): void
+    {
+        $calm = $this->released('calm');
+        $runs = $this->released('runs', 0, ['SKILL.md' => self::skill(), 'run.sh' => 'echo']);
+        foreach ([$calm, $runs] as $id) {
+            $this->qm->people->assign($id, 'all');
+        }
+        $tree = $this->s->version($calm, 1)['tree'];
+        $this->as($this->bot);
+        $this->denied(fn () => $this->qm->people->decide($calm, 1, $tree, true));
+        $this->denied(fn () => $this->qm->people->decideHere($calm, 1, $tree, true));
+        $this->yes($this->tom, $calm, here: false);
+        $said = $this->refused(fn () => $this->yes($this->tom, $runs, here: false), 'can run');
+        $this->assertStringContainsString('QuartermasterController', $said);
+        $this->yes($this->tom, $runs);
+        $this->assertSame(['calm' => 1, 'runs' => 1], $this->set($this->tom));
+        $this->as($this->root)->save($runs, 1, ['skills/runs/SKILL.md' => self::skill(text: 'New words')], []);
+        $this->s->release($runs, 2);
+        $this->yes($this->tom, $runs, here: false);
+        $this->assertSame(2, $this->set($this->tom)['runs'], 'the script is the one they accepted before');
+    }
+
+    public function testAPackageThatUpdatesByItselfAsksWhenSomethingNewCanRunOrTheTextSendsTheAgentSomewhere(): void
+    {
+        $id = $this->released('apples', 0, ['skills/prune/SKILL.md' => self::skill(), 'run.sh' => 'echo 1']);
+        $this->qm->people->assign($id, 'all');
+        $this->yes($this->tom, $id, true);
+        $v = 1;
+        $step = function (array $files, array $out = []) use ($id, &$v): int {
+            $this->as($this->root)->save($id, $v++, $files, $out);
+            $this->s->release($id, $v);
+            $have = $this->set($this->tom)['apples'];
+            if ($have !== $v) {
+                $this->yes($this->tom, $id);
+                $this->assertSame($v, $this->set($this->tom)['apples']);
+            }
+            return $have;
+        };
+        $this->assertSame(2, $step(['a.md' => 'Other words.']));
+        $this->assertSame(2, $step(['run.sh' => 'echo 2']), 'an edited script');
+        $this->assertSame(3, $step(['hooks/hooks.json' => '{}']), 'a hook');
+        $this->assertSame(5, $step(['a.md' => 'Yet other words.']));
+        $this->assertSame(5, $step(['a.md' => 'See https://example.org/new']), 'an address');
+        $this->assertSame(6, $step(['a.md' => 'Run `curl -s x`']), 'a command');
+        $this->assertSame(8, $step([], ['run.sh']), 'less is fine');
+        $this->assertSame(9, $step(['run.sh' => 'echo 1']), 'what they accepted once is fine again');
+    }
+
+    public function testANewAuthorAsksToo(): void
+    {
+        $id = $this->released('orchard', $this->orchard, as: $this->mia);
+        $this->qm->people->assign($id, 'project', $this->orchard);
+        $this->yes($this->tom, $id, true);
+        $this->as($this->mia)->save($id, 1, ['a.md' => 'Mia']);
+        $this->s->release($id, 2);
+        $this->assertSame(["orchard@{$this->orchard}" => 2], $this->set($this->tom));
+        $this->as($this->bot)->save($id, 2, ['a.md' => 'Bot']);
+        $this->as($this->mia)->release($id, 3);
+        $this->assertSame(["orchard@{$this->orchard}" => 2], $this->set($this->tom));
+        $this->as($this->tom);
+        $this->assertSame(['bot is a new author here.'], $this->qm->people->waiting()['packages'][0]['new_origin']);
+    }
+
+    public function testUpdatingByItselfIsChosenOnKanboardAndSwitchingItOffTakesNothingAway(): void
+    {
+        $id = $this->released();
+        $this->qm->people->assign($id, 'all');
+        $this->yes($this->tom, $id);
+        $this->refused(fn () => $this->qm->people->byItself($id, true), 'on Kanboard');
+        $this->qm->people->byItselfHere($id, true);
+        $this->as($this->root)->save($id, 1, ['a.md' => 'Two']);
+        $this->s->release($id, 2);
+        $this->assertSame(['apples' => 2], $this->set($this->tom));
+        $this->as($this->tom);
+        $this->qm->people->byItself($id, false);
+        $this->assertSame(['apples' => 2], $this->set($this->tom), 'what is there stays');
+        $this->as($this->root)->save($id, 2, ['a.md' => 'Three']);
+        $this->s->release($id, 3);
+        $this->assertSame(['apples' => 2], $this->set($this->tom));
+    }
+
+    public function testAnAssignmentMayStayOnOneVersion(): void
+    {
+        $id = $this->released();
+        $this->s->save($id, 1, ['a.md' => 'Two']);
+        $this->refused(fn () => $this->qm->people->assign($id, 'all', 0, 2), 'not released');
+        $this->s->release($id, 2);
+        $this->qm->people->assign($id, 'all', 0, 1);
+        $this->yes($this->tom, $id);
+        $this->assertSame(['apples' => 1], $this->set($this->tom));
+        $this->as($this->tom);
+        $this->qm->people->assign($id, 'user', $this->tom);
+        $this->assertSame(2, $this->qm->people->set($this->tom)['entries'][0]['offered']['version'], 'your own choice comes first');
+    }
+
+    public function testARecalledVersionLeavesAndTheOneBeforeComesBack(): void
+    {
+        $id = $this->released();
+        $this->qm->people->assign($id, 'all');
+        $this->yes($this->tom, $id);
+        $this->as($this->root)->save($id, 1, ['a.md' => 'Bad']);
+        $this->s->release($id, 2);
+        $this->yes($this->tom, $id);
+        $this->assertSame(['apples' => 2], $this->set($this->tom));
+        $bad = $this->s->version($id, 2)['tree'];
+        $this->as($this->root)->recall($id, 2, 'Bad');
+        $entry = $this->qm->people->set($this->tom)['entries'][0];
+        $this->assertSame([1, [$bad]], [$entry['install']['version'], $entry['recalled']]);
+        $this->s->recall($id, 1);
+        $entry = $this->qm->people->set($this->tom)['entries'][0];
+        $this->assertNull($entry['install']);
+        $this->assertCount(2, $entry['recalled'], 'the device learns that it has to go');
+    }
+
+    public function testProjectsAndPeopleDecideWhatArrives(): void
+    {
+        $site = $this->released('site');
+        $own = $this->released('own', $this->orchard, as: $this->mia);
+        $people = $this->qm->people;
+        $this->as($this->mia);
+        $people->assign($own, 'project', $this->orchard);
+        $people->assign($site, 'project', $this->orchard);
+        $this->assertSame(["own@{$this->orchard}", "site@{$this->orchard}"], array_keys($this->set($this->tom)));
+        $this->assertSame([], $this->set($this->otto));
+        $this->denied(fn () => $people->assign($site, 'project', $this->harbour));
+        $this->denied(fn () => $people->assign($site, 'all'));
+        $this->denied(fn () => $people->assign($site, 'user', $this->tom));
+        $this->as($this->root);
+        $this->refused(fn () => $people->assign($own, 'all'), 'belongs to the project');
+        $this->refused(fn () => $people->assign($own, 'project', $this->harbour), 'belongs to the project');
+        $this->refused(fn () => $people->assign($own, 'user', $this->otto), 'cannot see');
+        $this->as($this->otto);
+        $people->assign($site, 'user', $this->otto);
+        $this->assertSame(['site'], array_keys($this->set($this->otto)));
+        $this->denied(fn () => $people->assign($own, 'user', $this->otto));
+        $this->container['projectUserRoleModel']->removeUser($this->orchard, $this->tom);
+        $this->as($this->tom);
+        $people->assign($site, 'user', $this->tom);
+        $this->assertSame(['site'], array_keys($this->set($this->tom)), 'the project is gone, their own stays');
+    }
+
+    public function testWhatIsForThePersonIsNotInstalledASecondTimeForTheProject(): void
+    {
+        $site = $this->released('site');
+        $this->qm->people->assign($site, 'project', $this->orchard);
+        $this->qm->people->assign($site, 'all');
+        $this->assertSame(['site'], array_keys($this->set($this->tom)));
+    }
+
+    public function testTheNumberOnlyGrowsAndOnlyWhenTheSetChanges(): void
+    {
+        $first = $this->qm->people->set($this->tom);
+        $this->assertSame($first, $this->qm->people->set($this->tom));
+        $this->assertTrue($first['complete']);
+        $id = $this->released();
+        $this->assertSame($first['number'], $this->qm->people->set($this->tom)['number']);
+        $this->qm->people->assign($id, 'all');
+        $second = $this->qm->people->set($this->tom);
+        $this->assertSame($first['number'] + 1, $second['number']);
+        $this->yes($this->tom, $id);
+        $this->assertSame($second['number'] + 1, $this->qm->people->set($this->tom)['number']);
+        $this->as($this->root);
+        foreach ($this->qm->people->assignments($id)['assignments'] as $a) {
+            $this->qm->people->unassign($a['id']);
+        }
+        $last = $this->qm->people->set($this->tom);
+        $this->assertSame([$second['number'] + 2, []], [$last['number'], $last['entries']], 'back to nothing is a new number');
+    }
+
+    public function testWaitingShowsWhatIsNewSinceTheLastYes(): void
+    {
+        $id = $this->released();
+        $this->qm->people->assign($id, 'all');
+        $this->yes($this->tom, $id);
+        $this->as($this->root)->save($id, 1, ['run.sh' => 'echo', 'a.md' => 'See https://example.org']);
+        $this->s->release($id, 2);
+        $this->as($this->tom);
+        $w = $this->qm->people->waiting()['packages'][0];
+        $this->assertSame([2, 1, false], [$w['version'], $w['have'], $w['accept_here']]);
+        $this->assertSame(['address', 'program'], array_column($w['new_risks'], 'kind'));
+        $this->assertSame(['a.md', 'run.sh'], array_column($w['files'], 'path'));
+        $this->assertStringContainsString('package_id='.$id, $w['url']);
+    }
+
+    public function testAManagerSeesTheProjectsAssignments(): void
+    {
+        $site = $this->released('site');
+        $this->as($this->mia);
+        $this->qm->people->assign($site, 'project', $this->orchard, 1, true);
+        $row = $this->qm->people->projectPackages($this->orchard)['packages'][0];
+        $this->assertSame(['site', 1, true], [$row['name'], $row['pinned'], $row['required']]);
+        $this->denied(fn () => $this->as($this->otto) && $this->qm->people->projectPackages($this->orchard));
+        $this->as($this->tom);
+        $this->denied(fn () => $this->qm->people->unassign($row['assignment_id']));
+    }
+}

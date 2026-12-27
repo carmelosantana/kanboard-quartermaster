@@ -1,0 +1,366 @@
+<?php
+
+namespace Kanboard\Plugin\Quartermaster\Model;
+
+use InvalidArgumentException;
+use JsonRPC\Exception\AccessDeniedException;
+
+/**
+ * Who gets a package and who said yes to it.
+ *
+ * A yes belongs to one person and to the exact files of one version, and counts on all of their computers. It is never
+ * given by an agent. What can run is accepted only in a signed-in browser (decideHere). A person may let a package
+ * update by itself. Then a version needs no new yes while everything in it that runs, everything its text tells an
+ * agent to run, fetch or open, its author and its source were in versions they accepted.
+ */
+final class People
+{
+    public function __construct(private readonly Quartermaster $app)
+    {
+    }
+
+    // Assigning
+
+    /** Gives a package to everyone (scope all), a project or one person (scope user). version 0 follows new releases. */
+    public function assign(mixed $package_id, mixed $scope, mixed $target = 0, mixed $version = 0, mixed $required = false): array
+    {
+        $user = $this->app->access->user();
+        $package = $this->app->service->need($package_id);
+        $id = (int) $package['id'];
+        $target = Input::number($target, 'target');
+        $home = (int) $package['project_id'];
+        $access = $this->app->access;
+        $may = match ($scope) {
+            'all' => $access->siteManager($user),
+            'project' => $target > 0 && $access->manages($user, $target),
+            'user' => $target === $user || ($target > 0 && $access->manages($user, $home)),
+            default => throw new InvalidArgumentException('scope is all, project or user.'),
+        };
+        if (!$may) {
+            throw new AccessDeniedException();
+        }
+        if ($home > 0 && ($scope === 'all' || ($scope === 'project' && $target !== $home))) {
+            throw new InvalidArgumentException('This package belongs to the project "'.$this->app->service->view($package)['project'].'", so only its people can have it.');
+        }
+        if ($scope === 'user' && (!$access->active($target) || !$access->sees($target, $package))) {
+            throw new InvalidArgumentException('That person cannot see this package.');
+        }
+        $pinned = Input::number($version, 'version');
+        if ($pinned > 0) {
+            $row = $this->app->packages->version($id, $pinned) ?? throw new InvalidArgumentException("There is no version $pinned.");
+            if ((int) $row['released_at'] === 0 || (int) $row['recalled_at'] > 0) {
+                throw new InvalidArgumentException("Version $pinned is not released.");
+            }
+        }
+        $target = $scope === 'all' ? 0 : $target;
+        $values = ['pinned' => $pinned, 'required' => (int) Input::yes($required, 'required'), 'created_by' => $user, 'created_at' => $this->app->now()];
+        $this->app->db->write(function () use ($id, $scope, $target, $values, $package, $user, $pinned): void {
+            $this->app->db->insertOnce('qm_assignments', ['package_id' => $id, 'scope' => $scope, 'target' => $target] + $values, 'package_id');
+            $row = $this->app->db->one('SELECT id FROM qm_assignments WHERE package_id = ? AND scope = ? AND target = ?', [$id, $scope, $target]);
+            $this->app->db->update('qm_assignments', $values, (int) $row['id']);
+            $this->app->packages->log($package, $user, 'assigned', $pinned, $this->to($scope, $target));
+        });
+        return $this->assignments($id);
+    }
+
+    public function unassign(mixed $assignment_id): array
+    {
+        $user = $this->app->access->user();
+        $row = $this->app->db->one('SELECT * FROM qm_assignments WHERE id = ?', [Input::id($assignment_id)]) ?? throw new AccessDeniedException();
+        $package = $this->app->service->need($row['package_id']);
+        $target = (int) $row['target'];
+        $may = match ($row['scope']) {
+            'all' => $this->app->access->siteManager($user),
+            'project' => $this->app->access->manages($user, $target),
+            default => $target === $user || $this->app->access->manages($user, (int) $package['project_id']),
+        };
+        if (!$may) {
+            throw new AccessDeniedException();
+        }
+        $this->app->db->change('DELETE FROM qm_assignments WHERE id = ?', [(int) $row['id']]);
+        $this->app->packages->log($package, $user, 'unassigned', 0, $this->to($row['scope'], $target));
+        return $this->assignments($row['package_id']);
+    }
+
+    private function to(string $scope, int $target): string
+    {
+        return match ($scope) {
+            'all' => 'everyone',
+            'project' => 'the project '.($this->app->container['projectModel']->getById($target)['name'] ?? $target),
+            default => $this->app->service->username($target),
+        };
+    }
+
+    public function assignments(mixed $package_id): array
+    {
+        $package = $this->app->service->need($package_id);
+        $user = $this->app->access->user();
+        $all = $this->app->access->manages($user, (int) $package['project_id']);
+        $rows = array_filter($this->app->db->all('SELECT * FROM qm_assignments WHERE package_id = ? ORDER BY scope, target', [(int) $package['id']]), fn (array $a): bool => $all || $a['scope'] === 'all'
+            || ($a['scope'] === 'user' ? (int) $a['target'] === $user : $this->app->access->role($user, (int) $a['target']) !== ''));
+        return ['assignments' => array_values(array_map(fn (array $a): array => ['id' => (int) $a['id'], 'scope' => $a['scope'], 'target' => (int) $a['target'], 'to' => $this->to($a['scope'], (int) $a['target']), 'pinned' => (int) $a['pinned'], 'required' => (bool) $a['required']], $rows))];
+    }
+
+    /** What a project gives its people. */
+    public function projectPackages(mixed $project_id): array
+    {
+        $user = $this->app->access->user();
+        $project = Input::id($project_id);
+        if ($this->app->access->role($user, $project) === '') {
+            throw new AccessDeniedException();
+        }
+        $rows = $this->app->db->all("SELECT a.id AS assignment_id, a.pinned, a.required, p.* FROM qm_assignments a JOIN qm_packages p ON p.id = a.package_id WHERE a.scope = 'project' AND a.target = ? ORDER BY p.name", [$project]);
+        return [
+            'packages' => array_map(fn (array $r): array => ['assignment_id' => (int) $r['assignment_id'], 'pinned' => (int) $r['pinned'], 'required' => (bool) $r['required']] + $this->app->service->view($r), $rows),
+            'may_manage' => $this->app->access->manages($user, $project),
+            'agent_review' => (json_decode($this->app->state('review:'.$project), true)['agents'] ?? true) !== false,
+        ];
+    }
+
+    // The set a person's devices should have
+
+    /**
+     * Everything a person's devices should have, whole, with a number that grows whenever it changes.
+     *
+     * @return array{number: int, hash: string, complete: true, count: int, entries: list<array>}
+     */
+    public function set(int $user): array
+    {
+        $entries = $this->entries($user);
+        $hash = hash('sha256', Store::json($entries));
+        $row = $this->app->db->one('SELECT number, hash FROM qm_sets WHERE user_id = ?', [$user]);
+        if ($row === null || $row['hash'] !== $hash) {
+            $row = $this->app->db->write(function () use ($user, $hash): array {
+                $this->app->db->insertOnce('qm_sets', ['user_id' => $user, 'number' => 0, 'hash' => '', 'at' => 0], 'user_id');
+                $row = $this->app->db->hold('qm_sets', 'user_id = ?', [$user]);
+                if ($row['hash'] !== $hash) {
+                    $row = ['number' => (int) $row['number'] + 1, 'hash' => $hash];
+                    $this->app->db->change('UPDATE qm_sets SET number = ?, hash = ?, at = ? WHERE user_id = ?', [$row['number'], $hash, $this->app->now(), $user]);
+                }
+                return $row;
+            });
+        }
+        return ['number' => (int) $row['number'], 'hash' => $hash, 'complete' => true, 'count' => count($entries), 'entries' => $entries];
+    }
+
+    /** @return list<array> one entry for each package and place (0 is the whole computer, else the checkouts of a project) */
+    private function entries(int $user): array
+    {
+        if ($user === 0 || !$this->app->access->active($user)) {
+            return [];
+        }
+        $projects = $this->app->access->projects($user);
+        $wide = $narrow = [];
+        foreach ($this->app->db->all('SELECT a.scope, a.target, a.pinned, a.required, p.* FROM qm_assignments a JOIN qm_packages p ON p.id = a.package_id ORDER BY p.name, a.scope, a.target') as $a) {
+            $target = (int) $a['target'];
+            $home = $a['project_id'] === null ? null : (int) $a['project_id'];
+            if (($home !== null && !isset($projects[$home]) && !($a['scope'] === 'user' && $target === $user && $this->app->access->sees($user, $a))) || ($a['scope'] === 'user' && $target !== $user) || ($a['scope'] === 'project' && !isset($projects[$target]))) {
+                continue;
+            }
+            if ($a['scope'] === 'project') {
+                $narrow[$a['id']][$target] = $a;
+            } elseif (!isset($wide[$a['id']]) || $a['scope'] === 'user') {
+                $wide[$a['id']] = $a;
+            }
+        }
+        $entries = [];
+        foreach ($wide as $a) {
+            $entries[] = $this->entry($user, $a, 0, '');
+        }
+        foreach (array_diff_key($narrow, $wide) as $places) {
+            foreach ($places as $project => $a) {
+                $entries[] = $this->entry($user, $a, $project, $projects[$project]);
+            }
+        }
+        $entries = array_values(array_filter($entries));
+        usort($entries, static fn (array $a, array $b): int => [$a['name'], $a['project_id']] <=> [$b['name'], $b['project_id']]);
+        return $entries;
+    }
+
+    private function entry(int $user, array $a, int $project, string $projectName): ?array
+    {
+        $id = (int) $a['id'];
+        $versions = $this->app->db->all('SELECT * FROM qm_versions WHERE package_id = ? AND released_at > 0 ORDER BY number DESC', [$id]);
+        $recalled = array_values(array_unique(array_column(array_filter($versions, static fn (array $v): bool => (int) $v['recalled_at'] > 0), 'tree')));
+        $out = array_values(array_filter($versions, static fn (array $v): bool => (int) $v['recalled_at'] === 0 && ((int) $a['pinned'] === 0 || (int) $v['number'] <= (int) $a['pinned'])));
+        $recalled = array_values(array_diff($recalled, array_column($out, 'tree')));
+        if ($out === [] && $recalled === []) {
+            return null;
+        }
+        $said = $this->said($user, $id);
+        $install = null;
+        foreach ($out as $v) {
+            if ($this->accepted($said, $v)) {
+                $install = $v;
+                break;
+            }
+        }
+        $offered = $out[0] ?? null;
+        $brief = static fn (?array $v): ?array => $v === null ? null : ['version' => (int) $v['number'], 'tree' => $v['tree']];
+        return [
+            'package_id' => $id, 'name' => $a['name'], 'project_id' => $project, 'project' => $projectName, 'required' => (bool) $a['required'], 'agents' => json_decode($a['agents'], true) + ['only' => [], 'not' => []],
+            'offered' => $brief($offered), 'decision' => $offered === null ? '' : ($install !== null && $install['tree'] === $offered['tree'] ? 'yes' : (($said['no'][$offered['tree']] ?? false) ? 'no' : '')),
+            'install' => $brief($install), 'recalled' => $recalled,
+        ];
+    }
+
+    // Consent
+
+    /** What a person said about a package. @return array{auto: bool, yes: array<string, true>, no: array<string, true>, versions: list<array>} */
+    private function said(int $user, int $package): array
+    {
+        $rows = $this->app->db->all('SELECT tree, number, yes FROM qm_decisions WHERE user_id = ? AND package_id = ?', [$user, $package]);
+        $yes = array_filter($rows, static fn (array $r): bool => (int) $r['yes'] === 1);
+        return [
+            'auto' => (int) $this->app->db->value('SELECT auto FROM qm_choices WHERE user_id = ? AND package_id = ?', [$user, $package]) === 1,
+            'yes' => array_fill_keys(array_column($yes, 'tree'), true),
+            'no' => array_fill_keys(array_column(array_filter($rows, static fn (array $r): bool => (int) $r['yes'] === 0), 'tree'), true),
+            'versions' => array_values(array_filter(array_map(fn (array $r): ?array => $this->app->packages->version($package, (int) $r['number']), $yes))),
+        ];
+    }
+
+    private function accepted(array $said, array $version): bool
+    {
+        if (isset($said['yes'][$version['tree']])) {
+            return true;
+        }
+        return $said['auto'] && !isset($said['no'][$version['tree']]) && $said['versions'] !== [] && $this->news($said, $version) === ['risks' => [], 'origin' => []];
+    }
+
+    /**
+     * What a version has that none of the versions a person accepted had.
+     *
+     * @return array{risks: list<array>, origin: list<string>}
+     */
+    private function news(array $said, array $version): array
+    {
+        $known = [];
+        foreach ($said['versions'] as $v) {
+            array_push($known, ...$this->app->store->risks($v['tree']));
+        }
+        $origin = [];
+        if ($said['versions'] !== []) {
+            $was = static fn (string $what): array => array_map(strval(...), array_column($said['versions'], $what));
+            if (!in_array((string) $version['author'], $was('author'), true)) {
+                $origin[] = $this->app->service->username((int) $version['author']).' is a new author here.';
+            }
+            if (!in_array($version['owner'], $was('owner'), true)) {
+                $origin[] = $version['owner'] === 'git' ? 'Git owns this package now.' : 'The board owns this package now.';
+            }
+            if ($version['owner'] === 'git' && !in_array($version['source'], $was('source'), true)) {
+                $origin[] = 'It comes from another place now: '.$version['source'];
+            }
+        }
+        return ['risks' => Risks::fresh($this->app->store->risks($version['tree']), $known), 'origin' => $origin];
+    }
+
+    /** Released versions that wait for your yes, with what is new since the last one you accepted. */
+    public function waiting(): array
+    {
+        return ['packages' => $this->waitingFor($this->app->access->user())];
+    }
+
+    /** @return list<array> */
+    public function waitingFor(int $user): array
+    {
+        $list = [];
+        foreach ($this->set($user)['entries'] as $e) {
+            if ($e['offered'] === null || $e['decision'] !== '' || isset($list[$e['package_id'].':'.$e['offered']['tree']])) {
+                continue;
+            }
+            $list[$e['package_id'].':'.$e['offered']['tree']] = $this->ask($user, $e);
+        }
+        return array_values($list);
+    }
+
+    private function ask(int $user, array $e): array
+    {
+        $package = $this->app->packages->find($e['package_id']);
+        $version = $this->app->packages->version($e['package_id'], $e['offered']['version']);
+        $news = $this->news($this->said($user, $e['package_id']), $version);
+        return [
+            'package_id' => $e['package_id'], 'name' => $e['name'], 'about' => $package['about'], 'project_id' => $e['project_id'], 'project' => $e['project'], 'required' => $e['required'],
+            'version' => $e['offered']['version'], 'tree' => $e['offered']['tree'], 'have' => $e['install']['version'] ?? 0, 'note' => $version['note'], 'author' => $this->app->service->username((int) $version['author']), 'by_agent' => (bool) $version['by_agent'],
+            'released_by' => $this->app->service->username((int) $version['released_by']), 'released_at' => (int) $version['released_at'],
+            'new_risks' => $news['risks'], 'new_origin' => $news['origin'],
+            // Where a yes may come from: with something new that can run, only from Kanboard's own page.
+            'accept_here' => Risks::running($news['risks']) === [],
+            'skills' => $this->app->store->tree($version['tree'])['skills'],
+            'files' => array_map(static fn (array $f): array => array_diff_key($f, ['patch' => 1]), $this->app->service->compare($e['install']['tree'] ?? null, $version['tree'])['files']),
+            'url' => $this->app->link('decide', ['package_id' => $e['package_id'], 'version' => $e['offered']['version']]),
+        ];
+    }
+
+    /** Accepts or declines one version. From the API and MCP a version with something new that can run is only declined. */
+    public function decide(mixed $package_id, mixed $version, mixed $tree, mixed $accept): array
+    {
+        return $this->record($package_id, $version, $tree, Input::yes($accept, 'accept'), 'api');
+    }
+
+    /** The same, for a person who is signed in to Kanboard in a browser. Only the page's controller calls this. */
+    public function decideHere(mixed $package_id, mixed $version, mixed $tree, bool $accept, ?bool $auto = null): array
+    {
+        $done = $this->record($package_id, $version, $tree, $accept, 'page');
+        if ($accept && $auto !== null) {
+            $this->byItselfHere($package_id, $auto);
+        }
+        return $done;
+    }
+
+    private function record(mixed $packageId, mixed $number, mixed $tree, bool $accept, string $via): array
+    {
+        $user = $this->app->access->person();
+        $package = $this->app->service->need($packageId);
+        $id = (int) $package['id'];
+        $version = $this->app->packages->version($id, Input::number($number, 'version', 1));
+        if ($version === null || !is_string($tree) || !hash_equals($version['tree'], $tree) || (int) $version['released_at'] === 0 || (int) $version['recalled_at'] > 0) {
+            throw new InvalidArgumentException('This version changed or is no longer offered. Look at it again.');
+        }
+        if ($accept && $via !== 'page' && Risks::running($this->news($this->said($user, $id), $version)['risks']) !== []) {
+            throw new InvalidArgumentException('This version brings something new that can run, so accept it on Kanboard: '.$this->app->link('decide', ['package_id' => $id, 'version' => (int) $version['number']]));
+        }
+        $this->app->db->write(fn () => $this->put($user, $id, $version, $accept, $via));
+        return ['package_id' => $id, 'version' => (int) $version['number'], 'accepted' => $accept];
+    }
+
+    private function put(int $user, int $package, array $version, bool $yes, string $via): void
+    {
+        $values = ['number' => (int) $version['number'], 'yes' => (int) $yes, 'via' => $via, 'at' => $this->app->now()];
+        $this->app->db->insertOnce('qm_decisions', ['user_id' => $user, 'package_id' => $package, 'tree' => $version['tree']] + $values, 'user_id');
+        $this->app->db->change('UPDATE qm_decisions SET number = ?, yes = ?, via = ?, at = ? WHERE user_id = ? AND package_id = ? AND tree = ?', [...array_values($values), $user, $package, $version['tree']]);
+    }
+
+    /** Stops a package from updating by itself. Letting it is a choice made on Kanboard. */
+    public function byItself(mixed $package_id, mixed $on): array
+    {
+        if (Input::yes($on, 'on')) {
+            throw new InvalidArgumentException('Choose this on Kanboard: '.$this->app->link('package', ['package_id' => Input::id($package_id)]));
+        }
+        return $this->byItselfHere($package_id, false);
+    }
+
+    public function byItselfHere(mixed $package_id, bool $on): array
+    {
+        $user = $this->app->access->person();
+        $package = $this->app->service->need($package_id);
+        $id = (int) $package['id'];
+        $this->app->db->write(function () use ($user, $id, $on): void {
+            if (!$on) {
+                // What came by itself stays, so write down the yes it stood for.
+                foreach ($this->set($user)['entries'] as $e) {
+                    if ($e['package_id'] === $id && $e['install'] !== null) {
+                        $this->put($user, $id, $this->app->packages->version($id, $e['install']['version']), true, 'auto');
+                    }
+                }
+            }
+            $this->app->db->insertOnce('qm_choices', ['user_id' => $user, 'package_id' => $id, 'auto' => 0], 'user_id');
+            $this->app->db->change('UPDATE qm_choices SET auto = ? WHERE user_id = ? AND package_id = ?', [(int) $on, $user, $id]);
+        });
+        return ['package_id' => $id, 'by_itself' => $on];
+    }
+
+    public function updatesByItself(int $user, int $package): bool
+    {
+        return $this->said($user, $package)['auto'];
+    }
+}

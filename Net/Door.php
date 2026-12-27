@@ -1,0 +1,94 @@
+<?php
+
+namespace Kanboard\Plugin\Quartermaster\Net;
+
+use InvalidArgumentException;
+use JsonRPC\Exception\AccessDeniedException;
+use Kanboard\Plugin\Quartermaster\Model\Input;
+use Kanboard\Plugin\Quartermaster\Model\Quartermaster;
+use Kanboard\Plugin\Quartermaster\Model\Store;
+use Throwable;
+
+/**
+ * What a computer asks: ?quartermaster=check|set|files|report|enrol. Each request carries the computer's own token, which
+ * acts for its person within these few questions and nothing else. It can never say yes for them.
+ */
+final class Door
+{
+    private const BODY_MAX = 24 * 1024 * 1024;
+    /** Question => the method it comes with. */
+    private const ASKS = ['check' => 'GET', 'set' => 'GET', 'files' => 'POST', 'report' => 'POST', 'enrol' => 'POST'];
+
+    public function __construct(private readonly Quartermaster $app)
+    {
+    }
+
+    /**
+     * @param callable(int): string $read reads the body, up to one byte more than allowed
+     * @return array{status: int, headers: array<string, string>, body: string}
+     */
+    public function answer(array $server, array $get, callable $read): array
+    {
+        $what = is_string($get['quartermaster'] ?? null) ? $get['quartermaster'] : '';
+        $method = self::ASKS[$what] ?? null;
+        if ($method === null) {
+            return $this->say(404, ['error' => 'There is no such question.'], $server);
+        }
+        if (($server['REQUEST_METHOD'] ?? '') !== $method) {
+            return $this->say(405, ['error' => "Ask this with $method."], $server);
+        }
+        try {
+            $devices = $this->app->devices;
+            $device = null;
+            if ($what !== 'enrol') {
+                $device = $devices->byToken((string) ($server['HTTP_X_QUARTERMASTER_TOKEN'] ?? ''));
+                if ($device === null) {
+                    return $this->say(401, ['error' => 'This computer is not signed in to this board. Enrol it again.'], $server);
+                }
+                if (!$this->app->access->active((int) $device['user_id'])) {
+                    return $this->say(403, ['error' => 'The account of this computer is switched off.'], $server);
+                }
+                $this->app->access->act((int) $device['user_id']);
+                $devices->seen($device);
+            }
+            $body = $method === 'POST' ? $this->body($read) : [];
+            return $this->say(200, match ($what) {
+                'check' => $devices->check($device, $get['n'] ?? 0, $get['h'] ?? ''),
+                'set' => $devices->set($device),
+                'files' => $devices->files($device, $body['hashes'] ?? null),
+                'report' => $devices->report($device, $body),
+                'enrol' => $devices->redeem($body['code'] ?? '', $body['name'] ?? '', $body['client'] ?? '', $body['platform'] ?? ''),
+            }, $server);
+        } catch (AccessDeniedException) {
+            return $this->say($what === 'files' ? 404 : 403, ['error' => $what === 'enrol' ? 'This code is wrong, used or too old. Make a new one under My devices.' : 'That is not there, or not yours.'], $server);
+        } catch (InvalidArgumentException $e) {
+            return $this->say(400, ['error' => $e->getMessage()], $server);
+        } catch (Throwable $e) {
+            error_log('Quartermaster: '.$e);
+            return $this->say(500, ['error' => 'Kanboard could not answer. Its log says why.'], $server);
+        } finally {
+            $this->app->access->act(0);
+        }
+    }
+
+    private function body(callable $read): array
+    {
+        $raw = $read(self::BODY_MAX);
+        if (strlen($raw) > self::BODY_MAX) {
+            throw new InvalidArgumentException('This is more than Kanboard takes at once.');
+        }
+        $body = json_decode($raw, true, 32);
+        return is_array($body) ? $body : throw new InvalidArgumentException('The body must be a JSON object.');
+    }
+
+    private function say(int $status, array $answer, array $server): array
+    {
+        $body = Store::json($answer);
+        $headers = ['Content-Type' => 'application/json', 'Cache-Control' => 'no-store', 'X-Content-Type-Options' => 'nosniff'];
+        if (strlen($body) > 2000 && function_exists('gzencode') && str_contains((string) ($server['HTTP_ACCEPT_ENCODING'] ?? ''), 'gzip')) {
+            $body = (string) gzencode($body, 5);
+            $headers['Content-Encoding'] = 'gzip';
+        }
+        return ['status' => $status, 'headers' => $headers + ['Content-Length' => (string) strlen($body)], 'body' => $body];
+    }
+}

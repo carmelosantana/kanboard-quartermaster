@@ -12,6 +12,8 @@ final class Tools
     public static function procedures(Quartermaster $app): array
     {
         $s = $app->service;
+        $people = $app->people;
+        $devices = $app->devices;
         return [
             'getQuartermasterPackages' => $s->packages(...),
             'getQuartermasterPackage' => $s->package(...),
@@ -30,6 +32,20 @@ final class Tools
             'setQuartermasterAgents' => $s->chooseAgents(...),
             'setQuartermasterAgentReview' => $s->agentReview(...),
             'deleteQuartermasterPackage' => $s->delete(...),
+            'getQuartermasterAssignments' => $people->assignments(...),
+            'getQuartermasterProjectPackages' => $people->projectPackages(...),
+            'assignQuartermasterPackage' => $people->assign(...),
+            'unassignQuartermasterPackage' => $people->unassign(...),
+            'getQuartermasterWaiting' => $people->waiting(...),
+            'decideQuartermasterVersion' => $people->decide(...),
+            'setQuartermasterUpdatesByItself' => $people->byItself(...),
+            'getQuartermasterDevices' => $devices->mine(...),
+            'createQuartermasterDevice' => $devices->create(...),
+            'inviteQuartermasterDevice' => $devices->invite(...),
+            'renameQuartermasterDevice' => $devices->rename(...),
+            'revokeQuartermasterDevice' => $devices->revoke(...),
+            'getQuartermasterOverview' => $devices->overview(...),
+            'setQuartermasterQuietHours' => $devices->setQuietHours(...),
         ];
     }
 }

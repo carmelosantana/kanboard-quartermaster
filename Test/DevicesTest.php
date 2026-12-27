@@ -1,0 +1,166 @@
+<?php
+
+namespace Kanboard\Plugin\Quartermaster\Test;
+
+require_once __DIR__.'/QuartermasterTestCase.php';
+
+use Kanboard\Core\Http\Router;
+use Kanboard\Plugin\Quartermaster\Model\Store;
+use Kanboard\Plugin\Quartermaster\Net\Entrance;
+
+/** What a computer gets to see through the door, and what others see of it. */
+final class DevicesTest extends QuartermasterTestCase
+{
+    /** @return array{int, array} status and answer */
+    private function ask(string $what, string $token = '', ?array $body = null, array $get = []): array
+    {
+        $server = ['REQUEST_METHOD' => $body === null ? 'GET' : 'POST', 'HTTP_X_QUARTERMASTER_TOKEN' => $token];
+        $this->container['userSession']->initialize(['id' => 0, 'username' => '', 'role' => '']);
+        $answer = $this->qm->door->answer($server, ['quartermaster' => $what] + $get, static fn (int $most): string => $body === null ? '' : Store::json($body));
+        return [$answer['status'], json_decode($answer['body'], true)];
+    }
+
+    /** tom has the package on offer and said yes. @return array{int, string} package, token */
+    private function ready(): array
+    {
+        $id = $this->make()['package']['id'];
+        $this->s->release($id, 1);
+        $this->qm->people->assign($id, 'all');
+        $this->as($this->tom);
+        $this->qm->people->decideHere($id, 1, $this->s->version($id, 1)['tree'], true);
+        return [$id, $this->qm->devices->create('Laptop')['token']];
+    }
+
+    public function testACodeIsGoodForOneDeviceAndTenMinutes(): void
+    {
+        $this->as($this->tom);
+        $code = $this->qm->devices->invite('Laptop')['code'];
+        [$status, $answer] = $this->ask('enrol', '', ['code' => strtolower($code), 'name' => 'tom-laptop', 'platform' => 'linux', 'client' => '0.1.0']);
+        $this->assertSame([200, 'tom'], [$status, $answer['user']]);
+        $this->assertSame(200, $this->ask('check', $answer['token'])[0]);
+        $this->assertSame(403, $this->ask('enrol', '', ['code' => $code, 'name' => 'x'])[0], 'used');
+        $this->as($this->tom);
+        $code = $this->qm->devices->invite('Other')['code'];
+        $this->now += 601;
+        $this->assertSame(403, $this->ask('enrol', '', ['code' => $code, 'name' => 'x'])[0], 'too late');
+        $this->as($this->tom);
+        $this->assertSame(['tom-laptop'], array_column($this->qm->devices->mine()['devices'], 'name'));
+        $this->assertStringNotContainsString($answer['token'], json_encode($this->qm->db->all('SELECT * FROM qm_devices')), 'only its hash is stored');
+    }
+
+    public function testOnlyAPersonAddsDevicesAndOnlyTheirOwn(): void
+    {
+        $this->as($this->bot);
+        $this->denied(fn () => $this->qm->devices->create('Robot'));
+        $this->as($this->tom);
+        $id = $this->qm->devices->create('Laptop')['device_id'];
+        $this->as($this->mia);
+        $this->denied(fn () => $this->qm->devices->revoke($id));
+        $this->as($this->root);
+        $this->qm->devices->revoke($id);
+        $this->as($this->tom);
+        $this->assertSame([], $this->qm->devices->mine()['devices']);
+    }
+
+    public function testNothingWithoutAToken(): void
+    {
+        [, $token] = $this->ready();
+        foreach (['check', 'set', 'files', 'report'] as $what) {
+            $this->assertSame(401, $this->ask($what, '', in_array($what, ['files', 'report'], true) ? [] : null)[0], $what);
+            $this->assertSame(401, $this->ask($what, str_repeat('a', strlen($token)), in_array($what, ['files', 'report'], true) ? [] : null)[0], $what);
+        }
+        $this->assertSame(404, $this->ask('nothing', $token)[0]);
+        $this->assertSame(405, $this->ask('files', $token)[0]);
+        $this->container['userModel']->disable($this->tom);
+        $this->assertSame(403, $this->ask('set', $token)[0], 'an account that is off gets no empty list, which would remove everything');
+    }
+
+    public function testTheUnchangedAnswerIsTiny(): void
+    {
+        [, $token] = $this->ready();
+        [, $set] = $this->ask('set', $token);
+        [, $same] = $this->ask('check', $token, null, ['n' => $set['number'], 'h' => substr($set['hash'], 0, 16)]);
+        $this->assertSame(['n' => $set['number'], 'same' => true, 'every' => 900], $same);
+        $this->assertFalse($this->ask('check', $token, null, ['n' => $set['number'], 'h' => str_repeat('0', 16)])[1]['same'], 'the same number of another board');
+        $this->assertFalse($this->ask('check', $token, null, ['n' => 0])[1]['same']);
+    }
+
+    public function testTheSetIsWholeAndNamesEveryFile(): void
+    {
+        [$id, $token] = $this->ready();
+        [$status, $set] = $this->ask('set', $token);
+        $this->assertSame([200, true, 1], [$status, $set['complete'], $set['count']]);
+        $tree = $set['entries'][0]['install']['tree'];
+        $files = $set['trees'][$tree];
+        $this->assertSame('skills/prune/SKILL.md', $files[0][0]);
+        [, $got] = $this->ask('files', $token, ['hashes' => [$files[0][3]]]);
+        $bytes = base64_decode($got['files'][$files[0][3]]);
+        $this->assertSame($files[0][3], hash('sha256', $bytes));
+        $secret = $this->make('secret', $this->harbour, ['SKILL.md' => self::skill('x', 'Not for tom')], $this->root);
+        $hash = $this->s->version($secret['package']['id'], 1)['files'][0]['sha256'];
+        $this->assertSame(404, $this->ask('files', $token, ['hashes' => [$hash]])[0], 'files outside its set are not there');
+    }
+
+    public function testAReportShowsOnMyDevices(): void
+    {
+        [$id, $token] = $this->ready();
+        $row = function (): array {
+            $this->as($this->tom);
+            $device = $this->qm->devices->mine()['devices'][0];
+            return [$device['packages'][0]['state'], $device['packages'][0]['version']];
+        };
+        $this->assertSame(['behind', 0], $row(), 'it did not ask yet');
+        [, $set] = $this->ask('set', $token);
+        $tree = $set['entries'][0]['install']['tree'];
+        $report = fn (string $state, string $tree): array => ['number' => $set['number'], 'client' => '0.1.0', 'platform' => 'linux', 'agents' => [['agent' => 'claude', 'home' => '~/.claude', 'version' => '2.1']], 'warnings' => ['The old installer is still on.'],
+            'packages' => [['package_id' => $id, 'project_id' => 0, 'state' => $state, 'tree' => $tree, 'places' => [['agent' => 'claude', 'folder' => '~/.claude', 'state' => $state, 'hash' => str_repeat('c', 64)]]]]];
+        $this->assertSame(200, $this->ask('report', $token, $report('current', $tree))[0]);
+        $this->assertSame(['current', 1], $row());
+        $this->as($this->root)->save($id, 1, ['a.md' => 'Two']);
+        $this->s->release($id, 2);
+        $this->assertSame(['waiting', 1], $row(), 'the next one needs a yes');
+        $this->as($this->tom);
+        $this->qm->people->decide($id, 2, $this->s->version($id, 2)['tree'], false);
+        $this->assertSame(['declined', 1], $row());
+        $this->qm->people->decide($id, 2, $this->s->version($id, 2)['tree'], true);
+        $this->assertSame(['behind', 1], $row());
+        $this->ask('report', $token, $report('edited', $tree));
+        $this->assertSame(['conflict', 1], $row(), 'edited, and there is a newer one');
+        $this->now += 8 * 86400;
+        $this->assertSame(['unseen', 1], $row());
+        $this->ask('check', $token);
+        $this->assertSame('conflict', $row()[0], 'heard from it again');
+    }
+
+    public function testAReportIsCheckedLikeAnyInput(): void
+    {
+        [$id, $token] = $this->ready();
+        $this->assertSame(400, $this->ask('report', $token, ['number' => 1, 'packages' => [['package_id' => $id, 'state' => 'splendid', 'tree' => '']]])[0]);
+        $this->assertSame(400, $this->ask('report', $token, ['number' => 1, 'packages' => 'x'])[0]);
+        $this->assertSame(200, $this->ask('report', $token, ['number' => 1, 'packages' => [['package_id' => 999999, 'state' => 'edited', 'tree' => '']]])[0], 'a package that is gone meanwhile is skipped');
+    }
+
+    public function testAManagerSeesWhoHasIt(): void
+    {
+        [$id] = $this->ready();
+        $this->as($this->mia);
+        $this->denied(fn () => $this->qm->devices->overview($id));
+        $this->as($this->root);
+        $people = array_column($this->qm->devices->overview($id)['people'], null, 'username');
+        $this->assertSame('behind', $people['tom']['devices'][0]['state']);
+        $this->assertSame(['waiting', []], [$people['mia']['decision'], $people['mia']['devices']]);
+        $this->assertArrayNotHasKey('bot', $people);
+    }
+
+    public function testTheEntranceKeepsTheRouterThatWasThere(): void
+    {
+        $before = new class($this->container) extends Router {
+            public int $asked = 0;
+            public function dispatch() { $this->asked++; }
+            public function getPlugin() { return 'Before'; }
+        };
+        $entrance = new Entrance($this->container, $before);
+        $entrance->dispatch();
+        $this->assertSame([1, 'Before'], [$before->asked, $entrance->getPlugin()]);
+    }
+}
