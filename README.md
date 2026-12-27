@@ -1,0 +1,124 @@
+# Quartermaster
+
+Keeps the skills of your coding agents on your Kanboard, and keeps every computer in step with them. You edit or
+upload a package once and release it. The people who have it say yes, and a small client installs it into Claude Code,
+Codex, Antigravity, Cursor, Grok Build, Muse Code, OpenCode and Pi.
+
+Nothing runs on anyone's computer by surprise. A version reaches nobody until a person releases it, and nobody gets it
+until they say yes to those exact files. When a new version can run something the last one could not, even people whose
+packages update by themselves are asked again.
+
+## Install
+
+Extract the Quartermaster folder into `plugins/Quartermaster` on Kanboard 1.2.47 or later with PHP 8.4 or later, and
+open Kanboard once to create the tables (SQLite, MariaDB or PostgreSQL). Set **Application URL** in Settings →
+Application settings, because computers and links use it. These are optional:
+
+| Plugin | What it adds |
+| --- | --- |
+| Harbor 2.6 | The suite's look and an entry in the launcher |
+| McpServer 0.8 | [MCP tools](#mcp-tools) for agents |
+| Agents 0.13 | Tells agents from people, so what an agent saves waits for a person |
+| Foreman 1.0 | Looks for new commits in your GitHub sources every hour |
+
+## Connect a computer
+
+It needs Node 20 or later and nothing else. Open **My computers**, choose **Connect a computer**, and run the two lines
+it shows. The code works once, for ten minutes. The client puts itself in `~/.local/share/quartermaster` and adds the
+command `quartermaster` to `~/.local/bin`. Then:
+
+```sh
+quartermaster sync        # bring this computer in step now
+quartermaster timer on    # and every 15 minutes from now on (systemd or launchd)
+```
+
+| Command | What it does |
+| --- | --- |
+| `check` | Lists every skill of every agent on this computer, also those from elsewhere. Changes nothing |
+| `status` | What is installed and what waits |
+| `undo`, `resume` | Goes back to the version before, and forward again |
+| `restore` | Puts back a copy you edited. Yours is kept in `~/.local/share/quartermaster/kept` |
+| `propose` | Sends what you changed in a copy to Kanboard |
+| `link 12 ~/src/app` | Says where project 12 lies here. Its skills go into that folder and nowhere else |
+| `push ~/src/skills` | Sends the packages of a checkout, at its newest commit |
+| `takeover` | Lists what the old installer put in the way, and takes it over with `--apply` |
+| `confirm on` | Every new version also waits for a word on this computer |
+| `leave --clear` | Disconnects and removes what it installed |
+
+Beige Code has all of this as an add-on, without the command.
+
+## What each agent gets
+
+Every agent gets the skills. The rest of a package goes only where the agent has a place for it, and the computer's page
+says what was left out.
+
+| Agent | How it gets a package | Hooks and MCP servers | Tested with |
+| --- | --- | --- | --- |
+| Claude Code | As a plugin, through its own command, in every account folder | Yes | Its command |
+| Codex | As flat skills, or as a plugin when the package has a Codex manifest | As a plugin, once you trust them in Codex | Its command |
+| Antigravity | As a plugin, through its own command | Yes | Its command |
+| Grok Build | Reads Claude Code's copy, or its own plugin | Only after you trust them yourself | Its command |
+| Muse Code | Reads the flat skills, or its own plugin | Once you approve them there | Its command |
+| Cursor | Flat skills | No | Files only |
+| OpenCode | Flat skills | No | Files only |
+| Pi | Flat skills | No | Files only |
+
+"Files only" means that the files were compared by hash, and the agent itself was not asked. An agent usually needs a new
+session before it sees a change.
+
+A flat skill is named after its package, so `prune` in `orchard-notes` becomes `orchard-notes-prune`. If a skill with
+that name is there already and is not from Quartermaster, it is left alone and reported.
+
+## Who may do what
+
+| | Read | Suggest | Save | Release | Say yes |
+| --- | --- | --- | --- | --- | --- |
+| Member of a project | Its packages | Yes | | | For themselves |
+| Manager of a project | Its packages | Yes | Its packages | Its packages | For themselves |
+| Administrator | All | Yes | All | All | For themselves |
+| Agent | What its account sees | Yes | As far as its account may | Never | Never |
+| Computer | What its person accepted | Yes | | Never | Never |
+
+Something new that can run is accepted only on Kanboard's own page, never over the API. Can run means a program, a hook, a
+server, a permission or a command that runs while a skill loads.
+
+## How it stays safe
+
+- **Files are known by their hash.** The client compares every file with what the version names and installs nothing from
+  a package with a wrong one. If the package comes from Git and that commit is on the computer, it compares with Git too.
+- **An install happens whole or not at all.** If the client is killed half way, the next run finishes or undoes it.
+- **A copy you edited stays.** It is shown as `edited`, and as `conflict` when a newer version waits.
+- **The list never goes backwards.** After Kanboard was restored from a backup, the client stops and says so.
+- **Archives are read as data.** Links, paths out of the folder and very large archives are refused.
+- **A question about news is one small request** of 32 bytes in the answer, so 15 minutes apart costs nothing.
+- **When Kanboard is away**, everything installed keeps working and the client exits with 3.
+
+A yes is about the files in a package. It says nothing about what a program in it downloads later, so read what can run.
+
+## MCP tools
+
+| Tool | For |
+| --- | --- |
+| `quartermaster_library` | Finding and reading packages, versions and differences |
+| `quartermaster_edit` | Making packages and saving versions |
+| `quartermaster_release` | What waits for a release, releasing, recalling, choosing agents |
+| `quartermaster_people` | Who gets what |
+| `quartermaster_mine` | Your own packages and computers |
+| `quartermaster_proposals` | Suggestions |
+| `quartermaster_sources` | Public GitHub repositories |
+| `quartermaster_removal` | Deleting a package |
+
+The JSON-RPC API has the same under names such as `getQuartermasterPackages`.
+
+## Develop
+
+```sh
+cd client && node --test 'test/*.test.mjs'                      # the client, on folders of its own
+docker compose -f Test/e2e/docker-compose.yml up -d --wait      # a throwaway Kanboard on 127.0.0.1:18431
+node Test/e2e/whole.mjs                                         # two people, an agent and three computers
+MARKETPLACE=<copy of a marketplace> node Test/e2e/marketplace.mjs
+PLAYWRIGHT=<folder of playwright> node Test/e2e/pages.mjs
+docker compose -f Test/e2e/docker-compose.yml down -v
+```
+
+The client refuses to run its tests against your real home folder.
