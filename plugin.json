@@ -1,0 +1,17 @@
+{
+    "name": "Quartermaster",
+    "description": "Keeps agent skills on your Kanboard, with versions, releases and consent, and keeps every computer in step with them.",
+    "version": "0.1.0",
+    "author": "Carmelo Santana",
+    "license": "MIT",
+    "homepage": "https://github.com/carmelosantana/kanboard-quartermaster",
+    "kanboard_version": ">=1.2.47",
+    "php_version": ">=8.4",
+    "requires": [],
+    "recommends": [
+        {"plugin": "Harbor", "min_version": "2.6.0", "reason": "launcher entry and the suite's colours"},
+        {"plugin": "Foreman", "min_version": "1.0.0", "reason": "looks for new commits in GitHub sources every hour"},
+        {"plugin": "McpServer", "min_version": "0.8.0", "reason": "lets agents read and change skills"},
+        {"plugin": "Agents", "min_version": "0.13.0", "reason": "tells agents from people, so that what an agent saves waits for a person"}
+    ]
+}
