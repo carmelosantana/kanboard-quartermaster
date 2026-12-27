@@ -100,8 +100,8 @@ final class TreeTest extends TestCase
         $this->assertSame(['program'], self::kinds(['bin/tool' => 'words only']), 'a folder for programs');
         $this->assertSame(['program'], self::kinds(['skills/a/scripts/data' => 'words only']));
         $this->assertSame([], self::kinds(['scripts/README.md' => 'words only']));
-        $this->assertSame(['hook', 'program'], self::kinds(['hooks/hooks.json' => '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"\\"${CLAUDE_PLUGIN_ROOT}/lib/check\\" now"}]}]}}', 'lib/check' => 'words', 'lib/other' => 'words']));
-        $this->assertSame(['lib/start'], array_column(array_filter(self::risks(['.mcp.json' => '{"mcpServers":{"x":{"command":"./lib/start"}}}', 'lib/start' => 'words', 'lib/other' => 'words']), static fn (array $r): bool => $r['kind'] === 'program'), 'path'));
+        $this->assertSame(['hook', 'program'], self::kinds(['hooks/hooks.json' => '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"\\"${CLAUDE_PLUGIN_ROOT}/lib/check.cfg\\" now"}]}]}}', 'lib/check.cfg' => 'words', 'lib/other.cfg' => 'words']));
+        $this->assertSame(['lib/start.cfg'], array_column(array_filter(self::risks(['.mcp.json' => '{"mcpServers":{"x":{"command":"./lib/start.cfg"}}}', 'lib/start.cfg' => 'words', 'lib/other.cfg' => 'words']), static fn (array $r): bool => $r['kind'] === 'program'), 'path'));
         $this->assertSame(['hook'], self::kinds(['hooks/hooks.json' => '{}']));
         $this->assertSame(['hook'], self::kinds(['skills/a/SKILL.md' => "---\nname: a\nhooks:\n  PreToolUse:\n    - x\n---\n"]));
         $this->assertSame(['server'], self::kinds(['.mcp.json' => '{}']));
@@ -171,5 +171,18 @@ final class TreeTest extends TestCase
         $old = self::risks(['a.sh' => '1', 'hooks/hooks.json' => '{}']);
         $this->assertSame([], Risks::fresh(self::risks(['a.sh' => '1']), $old), 'leaving something out asks nobody');
         $this->assertSame(['b.sh'], array_column(Risks::fresh(self::risks(['a.sh' => '1', 'b.sh' => '1']), $old), 'path'));
+    }
+
+    public function testAProgramIsFoundWhateverItLooksLike(): void
+    {
+        $kinds = static fn (array $files): array => array_map(static fn (array $r): string => $r['kind'].' '.$r['path'], Risks::running(self::risks($files)));
+        $this->assertSame(['program skills/a/tools/build'], $kinds(['skills/a/SKILL.md' => 'First run tools/build.', 'skills/a/tools/build' => "echo hi\n"]), 'no ending, no first line, no executable bit');
+        $this->assertSame(['program skills/a/tools/build'], $kinds(['skills/a/SKILL.md' => 'Nothing said.', 'skills/a/tools/build' => "echo hi\n"]), 'also when nobody names it');
+        $this->assertSame(['program skills/a/steps.txt'], $kinds(['skills/a/SKILL.md' => 'Then `bash steps.txt` it.', 'skills/a/steps.txt' => 'echo']));
+        $this->assertSame(['program skills/a/data.cfg'], $kinds(['skills/a/SKILL.md' => "```sh\n./data.cfg\n```", 'skills/a/data.cfg' => 'echo']));
+        $this->assertSame([], $kinds(['skills/a/SKILL.md' => 'Read notes.txt and LICENSE.', 'skills/a/notes.txt' => 'x', 'LICENSE' => 'MIT', 'UPSTREAM' => 'repo x']));
+        $this->assertSame(['hook .claude/settings.json'], $kinds(['.claude/settings.json' => '{"hooks":{"Stop":[]}}']));
+        $this->assertSame(['hook skills/a/settings.json'], $kinds(['skills/a/settings.json' => '{"hooks":{}}']));
+        $this->assertSame(['setting settings.local.json'], $kinds(['settings.local.json' => '{"permissions":{}}']));
     }
 }

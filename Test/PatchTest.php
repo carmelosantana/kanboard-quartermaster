@@ -83,4 +83,14 @@ final class PatchTest extends TestCase
         $this->assertSame(['f' => [$b, false]], $this->applied(['f' => [$a, false]], ['f' => [$b, false]]));
         $this->assertLessThan(3, microtime(true) - $start);
     }
+
+    public function testTwoAddedLinesAreTwoAddedLines(): void
+    {
+        $changes = static fn (string $text): array => array_values(array_filter(explode("\n", $text), static fn (string $l): bool => $l !== '' && in_array($l[0], ['+', '-'], true)));
+        foreach ([60, 5000] as $length) {
+            $old = implode("\n", range(1, $length))."\n";
+            $this->assertSame(['+first', '+second'], $changes(Patch::hunks($old, str_replace("\n30\n", "\n30\nfirst\nsecond\n", $old))), "$length lines");
+        }
+        $this->assertSame(['-2', '+two', '+six'], $changes(Patch::hunks("1\n2\n3\n4\n5\n", "1\ntwo\n3\n4\n5\nsix\n")));
+    }
 }

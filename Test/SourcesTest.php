@@ -131,4 +131,34 @@ final class SourcesTest extends QuartermasterTestCase
         $this->assertSame('withdrew', $this->qm->proposals->decline($p['id'])['state']);
         $this->refused(fn () => $this->qm->proposals->propose($id, 4, 'Nothing', []), 'Nothing is different');
     }
+
+    public function testLeavingOutAndRenamingAreListedAndAnOldBaseIsMarked(): void
+    {
+        $id = $this->pushed(self::FILES + ['old.md' => 'Same', 'gone.md' => 'x']);
+        $p = $this->qm->proposals->propose($id, 1, 'Tidy', ['new.md' => 'Same'], ['old.md', 'gone.md']);
+        $this->assertSame([['gone.md', 'gone'], ['new.md', 'added'], ['old.md', 'gone']], array_map(static fn (array $f): array => [$f['path'], $f['change']], $p['files']));
+        $this->assertFalse($p['on_old_version']);
+        $this->pushed(['README.md' => 'Newer'] + self::FILES + ['old.md' => 'Same', 'gone.md' => 'x'], 'b');
+        $again = $this->qm->proposals->proposal($p['id']);
+        $this->assertSame([true, 1, 2], [$again['on_old_version'], $again['base'], $again['newest']]);
+    }
+
+    public function testWhatComesBackFromAComputerIsAVersionForTheBoardAndASuggestionForGit(): void
+    {
+        $board = $this->make('orchard', $this->orchard, ['skills/prune/SKILL.md' => self::skill(), 'a.md' => "one\n"], $this->mia)['package']['id'];
+        $this->as($this->mia)->save($board, 1, ['b.md' => 'other']);
+        $body = ['package_id' => $board, 'base' => 1, 'title' => 'Better', 'files' => [['path' => 'a.md', 'content' => "two\n"]]];
+        $this->as($this->tom);
+        $r = $this->qm->proposals->sendBack($body, 'Laptop');
+        $this->assertSame(['version', 3, ['a.md', 'b.md', 'skills/prune/SKILL.md'], 'saved'], [$r['kind'], $r['version'], array_column($this->s->version($board, 3)['files'], 'path'), $this->s->version($board, 3)['state']]);
+        $this->assertSame([], $this->qm->proposals->proposals()['proposals']);
+        $this->assertSame('suggestion', $this->qm->proposals->sendBack(['files' => [['path' => 'a.md', 'content' => "three\n"]]] + $body, 'Laptop')['kind'], 'the same file was changed since');
+        $this->as($this->vera);
+        $this->assertSame('suggestion', $this->qm->proposals->sendBack($body, 'Phone')['kind'], 'someone who may not save there');
+        $this->as($this->root);
+        $r = $this->qm->proposals->sendBack(['package_id' => $this->pushed(), 'base' => 1, 'title' => 'x', 'files' => [['path' => 'README.md', 'content' => 'y']]], 'Laptop');
+        $this->assertSame('suggestion', $r['kind']);
+        $this->qm->proposals->decline($r['id'], 'No');
+        $this->assertNotContains($r['id'], array_column($this->qm->proposals->proposals()['proposals'], 'id'), 'it leaves the list');
+    }
 }

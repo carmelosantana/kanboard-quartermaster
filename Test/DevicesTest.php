@@ -163,4 +163,23 @@ final class DevicesTest extends QuartermasterTestCase
         $entrance->dispatch();
         $this->assertSame([1, 'Before'], [$before->asked, $entrance->getPlugin()]);
     }
+
+    public function testOnlyAReportMakesAComputerCurrentAndNothingIsHidden(): void
+    {
+        [$id, $token] = $this->ready();
+        $mine = fn (): array => ($this->as($this->tom) ? $this->qm->devices->mine() : [])['devices'][0];
+        $this->assertSame(['behind', false], [$mine()['packages'][0]['state'], $mine()['in_step']], 'a yes alone changes nothing on the computer');
+        [, $set] = $this->ask('set', $token);
+        $tree = $set['entries'][0]['install']['tree'];
+        $report = fn (string $agent): array => ['number' => $set['number'], 'packages' => [['package_id' => $id, 'state' => 'current', 'tree' => $tree, 'places' => [['agent' => 'claude', 'state' => 'current'], ['agent' => 'codex', 'state' => $agent, 'note' => 'why']]]]];
+        $this->ask('report', $token, $report('unsupported'));
+        $this->assertSame([false, ['current' => 1, 'unsupported' => 1], 'codex'], [$mine()['in_step'], (array) $mine()['counts'], $mine()['packages'][0]['attention'][0]['agent']]);
+        $this->ask('report', $token, $report('current'));
+        $this->assertTrue($mine()['in_step']);
+        $this->as($this->root)->save($id, 1, ['a.md' => 'x']);
+        $this->s->release($id, 2);
+        $this->as($this->tom);
+        $this->qm->people->decide($id, 2, $this->s->version($id, 2)['tree'], false);
+        $this->assertSame([false, ['declined' => 1]], [$mine()['in_step'], (array) $mine()['counts']]);
+    }
 }

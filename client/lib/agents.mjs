@@ -191,10 +191,12 @@ function codex({env, folders}, a, pkg, root) {
   const id = `${pkg.name}@${MARKET}`;
   const extra = {CODEX_HOME: a.home};
   const run = (...args) => env.run(a.tool, ['plugin', ...args], {extra});
-  const copy = join(a.home, 'plugins', 'cache', MARKET, pkg.name, 'local');
+  // The folder is called "local", or after the version when the package's Codex manifest names one. An older one may still lie beside it.
+  const cache = join(a.home, 'plugins', 'cache', MARKET, pkg.name);
+  const copy = () => { const own = peekJson(join(root, '.codex-plugin', 'plugin.json')).version, all = isDir(cache) ? readdirSync(cache).filter(v => isDir(join(cache, v))) : []; const v = [own, 'local', all.at(-1)].find(v => v && all.includes(v)); return v ? join(cache, v) : null; };
   return {
     line: a.home,
-    find: () => tables(a.home).has(`plugins."${id}"`) && isDir(copy) ? copy : null,
+    find: () => tables(a.home).has(`plugins."${id}"`) ? copy() : null,
     other: () => [...tables(a.home)].find(([k, on]) => k.startsWith(`plugins."${pkg.name}@`) && k !== `plugins."${id}"` && on.enabled === 'true')?.[0].slice(9, -1) ?? null,
     async install() {
       const known = tables(a.home).get(`marketplaces.${MARKET}`)?.source;
@@ -240,7 +242,7 @@ function grok({env}, a, pkg, from) {
   return {
     line: a.home,
     find: () => isDir(ours()?.path) ? ours().path : null,
-    other: () => { const r = repos().find(x => x !== ours()); return r ? `${pkg.name} from ${r.kind?.source_path ?? 'elsewhere'}` : null; },
+    other: () => { const r = repos().find(x => x.path !== ours()?.path); return r ? `${pkg.name} from ${r.kind?.source_path ?? 'elsewhere'}` : null; },
     async install() {
       if (ours()) await must(run('uninstall', pkg.name));
       await must(run('install', from, '--trust'));

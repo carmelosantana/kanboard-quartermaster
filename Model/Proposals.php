@@ -45,6 +45,40 @@ final class Proposals
         return $this->proposal($id);
     }
 
+    /**
+     * What someone changed in a copy on a computer. A package the board owns gets it as a new version that waits for a
+     * release, when this person may save there and nobody changed the same files. Else it becomes a suggestion.
+     */
+    public function sendBack(array $body, string $device): array
+    {
+        $package = $this->app->service->need($body['package_id'] ?? 0);
+        $user = $this->app->access->user();
+        $base = Input::number($body['base'] ?? 0, 'base', 1);
+        $title = Input::text($body['title'] ?? '', 'title', 190);
+        if ($package['owner'] === 'board' && $this->app->access->edits($user, $package)) {
+            $contents = $this->app->service->changed($package, $base, Input::files($body['files'] ?? []), Input::paths($body['leave_out'] ?? []));
+            [$merged, $clash] = $this->onNewest($package, $this->app->store->contents($this->app->service->row($package, $base)['tree']), $contents);
+            if ($clash === []) {
+                $saved = $this->app->service->save($package['id'], (int) $package['head'], ...$this->asChanges($package, $merged), note: $title.' (from '.$device.')');
+                return ['kind' => 'version', 'version' => $saved['version']['number'], 'unchanged' => $saved['unchanged'], 'title' => $title, 'url' => $saved['package']['url'], 'patches' => []];
+            }
+        }
+        return ['kind' => 'suggestion'] + $this->propose($package['id'], $base, $title, $body['files'] ?? [], $body['leave_out'] ?? [], $body['note'] ?? '', $device);
+    }
+
+    /** @return array{files: list<array>, leave_out: list<string>} */
+    private function asChanges(array $package, array $contents): array
+    {
+        $now = $this->app->store->contents($this->app->packages->version((int) $package['id'], (int) $package['head'])['tree']);
+        $files = [];
+        foreach ($contents as $path => $file) {
+            if (($now[$path] ?? null) !== $file) {
+                $files[] = ['path' => (string) $path, 'content_base64' => base64_encode($file[0]), 'executable' => $file[1]];
+            }
+        }
+        return ['files' => $files, 'leave_out' => array_map(strval(...), array_keys(array_diff_key($now, $contents)))];
+    }
+
     /** Suggestions you may see. state is open or all. */
     public function proposals(mixed $package_id = 0, mixed $state = 'open'): array
     {
@@ -54,14 +88,14 @@ final class Proposals
         if (!in_array($state, ['open', 'all'], true)) {
             throw new InvalidArgumentException('state is open or all.');
         }
-        $rows = $this->app->db->all('SELECT r.*, p.name, p.project_id, p.owner FROM qm_proposals r JOIN qm_packages p ON p.id = r.package_id WHERE (? = 0 OR r.package_id = ?)'.($state === 'open' ? " AND r.state = 'open'" : '').' ORDER BY r.id DESC LIMIT 200', [$only, $only]);
+        $rows = $this->app->db->all('SELECT r.*, p.name, p.project_id, p.owner, p.head FROM qm_proposals r JOIN qm_packages p ON p.id = r.package_id WHERE (? = 0 OR r.package_id = ?)'.($state === 'open' ? " AND r.state = 'open'" : '').' ORDER BY r.id DESC LIMIT 200', [$only, $only]);
         return ['proposals' => array_values(array_map($this->brief(...), array_filter($rows, fn (array $r): bool => $this->app->access->sees($user, $r))))];
     }
 
     private function brief(array $r): array
     {
         return [
-            'id' => (int) $r['id'], 'package_id' => (int) $r['package_id'], 'package' => $r['name'], 'owner' => $r['owner'], 'base' => (int) $r['base'], 'commit' => $r['commit_id'], 'title' => $r['title'], 'note' => $r['note'], 'author' => $this->app->service->username((int) $r['author']),
+            'id' => (int) $r['id'], 'package_id' => (int) $r['package_id'], 'package' => $r['name'], 'owner' => $r['owner'], 'base' => (int) $r['base'], 'newest' => (int) $r['head'], 'on_old_version' => $r['state'] === 'open' && (int) $r['base'] !== (int) $r['head'], 'commit' => $r['commit_id'], 'title' => $r['title'], 'note' => $r['note'], 'author' => $this->app->service->username((int) $r['author']),
             'by_agent' => (bool) $r['by_agent'], 'device' => $r['device'], 'state' => $r['state'], 'created_at' => (int) $r['created_at'], 'closed_at' => (int) $r['closed_at'], 'closed_by' => $this->app->service->username((int) $r['closed_by']), 'url' => $this->app->link('proposal', ['proposal_id' => (int) $r['id']]),
         ];
     }
@@ -69,7 +103,7 @@ final class Proposals
     /** @return array{array, array} the proposal and its package */
     private function need(mixed $id): array
     {
-        $row = $this->app->db->one('SELECT r.*, p.name, p.project_id, p.owner FROM qm_proposals r JOIN qm_packages p ON p.id = r.package_id WHERE r.id = ?', [Input::id($id)]) ?? throw new AccessDeniedException();
+        $row = $this->app->db->one('SELECT r.*, p.name, p.project_id, p.owner, p.head FROM qm_proposals r JOIN qm_packages p ON p.id = r.package_id WHERE r.id = ?', [Input::id($id)]) ?? throw new AccessDeniedException();
         return [$row, $this->app->service->need($row['package_id'])];
     }
 
@@ -118,8 +152,12 @@ final class Proposals
      */
     private function merged(array $package, array $row): array
     {
-        $base = $this->app->store->contents($this->app->service->row($package, (int) $row['base'])['tree']);
-        $want = $this->app->store->contents($row['tree']);
+        return $this->onNewest($package, $this->app->store->contents($this->app->service->row($package, (int) $row['base'])['tree']), $this->app->store->contents($row['tree']));
+    }
+
+    /** @return array{array<string, array{string, bool}>, list<string>} */
+    private function onNewest(array $package, array $base, array $want): array
+    {
         $now = $this->app->store->contents($this->app->packages->version((int) $package['id'], (int) $package['head'])['tree']);
         $clash = [];
         foreach (array_unique([...array_keys($base), ...array_keys($want)]) as $path) {

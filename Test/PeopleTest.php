@@ -272,4 +272,74 @@ final class PeopleTest extends QuartermasterTestCase
         $this->as($this->tom);
         $this->denied(fn () => $this->qm->people->unassign($row['assignment_id']));
     }
+
+    public function testAfterANoTheComparisonIsStillWithTheLastYes(): void
+    {
+        $id = $this->released();
+        $this->qm->people->assign($id, 'all');
+        $this->yes($this->tom, $id);
+        foreach ([2, 3] as $v) {
+            $this->as($this->root)->save($id, $v - 1, ["v$v.md" => "v$v"]);
+            $this->s->release($id, $v);
+            $this->as($this->tom);
+            $w = $this->qm->people->waiting()['packages'][0];
+            $this->assertSame(1, $w['compared_to']);
+            $v === 3 || $this->qm->people->decide($id, 2, $w['tree'], false);
+        }
+        $this->assertSame(['v2.md', 'v3.md'], array_column($w['files'], 'path'));
+        $this->as($this->root)->recall($id, 1);
+        $this->as($this->tom);
+        $w = $this->qm->people->waiting()['packages'][0];
+        $this->assertSame([0, 1, ['v2.md', 'v3.md']], [$w['have'], $w['compared_to'], array_column($w['files'], 'path')], 'also when that version was recalled');
+    }
+
+    public function testWhatRunsIsShownAlsoWhenOnlyWordsChanged(): void
+    {
+        $id = $this->released('apples', 0, ['skills/prune/SKILL.md' => self::skill(), 'run.sh' => 'echo']);
+        $calm = $this->released('calm');
+        foreach ([$id, $calm] as $p) {
+            $this->qm->people->assign($p, 'all');
+        }
+        $this->yes($this->tom, $id);
+        $this->as($this->root)->save($id, 1, ['a.md' => 'Words']);
+        $this->s->release($id, 2);
+        $this->as($this->tom);
+        [$a, $b] = $this->qm->people->waiting()['packages'];
+        $this->assertSame([false, true, [['run.sh', false]]], [$a['text_only'], $a['accept_here'], array_map(static fn (array $r): array => [$r['path'], $r['new']], $a['runs'])]);
+        $this->assertSame([true, []], [$b['text_only'], $b['runs']]);
+    }
+
+    public function testEachPackageKeepsItsOwnSettingAndAPackageWithoutAReleaseGivesNothing(): void
+    {
+        $a = $this->released('apples');
+        $b = $this->released('pears');
+        $c = $this->make('plums')['package']['id'];
+        foreach ([$a, $b, $c] as $p) {
+            $this->qm->people->assign($p, 'project', $this->orchard);
+        }
+        $this->yes($this->tom, $a, true);
+        $this->yes($this->tom, $b, false);
+        $this->qm->people->byItselfHere($a, false);
+        $this->yes($this->tom, $a);
+        $this->assertSame([false, false], [$this->qm->people->updatesByItself($this->tom, $a), $this->qm->people->updatesByItself($this->tom, $b)]);
+        $this->qm->people->byItselfHere($b, true);
+        $this->yes($this->tom, $a);
+        $this->assertSame([false, true], [$this->qm->people->updatesByItself($this->tom, $a), $this->qm->people->updatesByItself($this->tom, $b)]);
+        $this->assertSame(['apples', 'pears'], array_column($this->qm->people->set($this->tom)['entries'], 'name'));
+        $this->as($this->mia);
+        $this->assertSame([1, 1, 0], array_column($this->qm->people->projectPackages($this->orchard)['packages'], 'released'));
+    }
+
+    public function testAProjectManagerTakesAwayOnlyWhatTheProjectGives(): void
+    {
+        $site = $this->released('site');
+        $this->qm->people->assign($site, 'all');
+        $this->qm->people->assign($site, 'user', $this->tom);
+        $all = $this->qm->people->assignments($site)['assignments'];
+        $this->as($this->mia);
+        $this->assertSame([], $this->qm->people->projectPackages($this->orchard)['packages'], 'and the page of the project does not list the rest');
+        foreach ($all as $a) {
+            $this->denied(fn () => $this->qm->people->unassign($a['id']));
+        }
+    }
 }

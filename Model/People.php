@@ -109,6 +109,7 @@ final class People
         if ($this->app->access->role($user, $project) === '') {
             throw new AccessDeniedException();
         }
+        // Only what the project itself gives. What someone has from the site or for themselves is not the project's to take away.
         $rows = $this->app->db->all("SELECT a.id AS assignment_id, a.pinned, a.required, p.* FROM qm_assignments a JOIN qm_packages p ON p.id = a.package_id WHERE a.scope = 'project' AND a.target = ? ORDER BY p.name", [$project]);
         return [
             'packages' => array_map(fn (array $r): array => ['assignment_id' => (int) $r['assignment_id'], 'pinned' => (int) $r['pinned'], 'required' => (bool) $r['required']] + $this->app->service->view($r), $rows),
@@ -279,16 +280,24 @@ final class People
     {
         $package = $this->app->packages->find($e['package_id']);
         $version = $this->app->packages->version($e['package_id'], $e['offered']['version']);
-        $news = $this->news($this->said($user, $e['package_id']), $version);
+        $said = $this->said($user, $e['package_id']);
+        $news = $this->news($said, $version);
+        // A no does not count: the comparison is with the last version this person accepted, also when it was recalled since.
+        usort($said['versions'], static fn (array $a, array $b): int => (int) $b['number'] <=> (int) $a['number']);
+        $last = $e['install'] ?? ($said['versions'] === [] ? null : ['version' => (int) $said['versions'][0]['number'], 'tree' => $said['versions'][0]['tree']]);
+        $fresh = array_column($news['risks'], 'key', 'key');
+        $runs = array_map(static fn (array $r): array => $r + ['new' => isset($fresh[$r['key']])], Risks::running($this->app->store->risks($version['tree'])));
         return [
             'package_id' => $e['package_id'], 'name' => $e['name'], 'about' => $package['about'], 'project_id' => $e['project_id'], 'project' => $e['project'], 'required' => $e['required'],
-            'version' => $e['offered']['version'], 'tree' => $e['offered']['tree'], 'have' => $e['install']['version'] ?? 0, 'note' => $version['note'], 'author' => $this->app->service->username((int) $version['author']), 'by_agent' => (bool) $version['by_agent'],
+            'version' => $e['offered']['version'], 'tree' => $e['offered']['tree'], 'have' => $e['install']['version'] ?? 0, 'compared_to' => $last['version'] ?? 0, 'note' => $version['note'], 'author' => $this->app->service->username((int) $version['author']), 'by_agent' => (bool) $version['by_agent'],
             'released_by' => $this->app->service->username((int) $version['released_by']), 'released_at' => (int) $version['released_at'],
             'new_risks' => $news['risks'], 'new_origin' => $news['origin'],
             // Where a yes may come from: with something new that can run, only from Kanboard's own page.
             'accept_here' => Risks::running($news['risks']) === [],
+            // Everything in it that can run, new or not, so that "text only" is only said when it is true.
+            'runs' => $runs, 'text_only' => $runs === [], 'by_itself' => $said['auto'],
             'skills' => $this->app->store->tree($version['tree'])['skills'],
-            'files' => array_map(static fn (array $f): array => array_diff_key($f, ['patch' => 1]), $this->app->service->compare($e['install']['tree'] ?? null, $version['tree'])['files']),
+            'files' => array_map(static fn (array $f): array => array_diff_key($f, ['patch' => 1]), $this->app->service->compare($last['tree'] ?? null, $version['tree'])['files']),
             'url' => $this->app->link('decide', ['package_id' => $e['package_id'], 'version' => $e['offered']['version']]),
         ];
     }

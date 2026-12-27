@@ -124,7 +124,7 @@ export class Client {
     if (clash.length) throw new Error(`Two copies here have different changes in the same file: ${clash.join(', ')}. Make them the same first.`);
     const files = [...changes].filter(([, f]) => f !== null).map(([path, f]) => ({path, content_base64: f.bytes.toString('base64'), executable: f.x}));
     const r = await this.#board().ask('propose', {body: {package_id: record.id, base: record.version, title: title || `Changes to ${name} from ${this.state.config().device}`, note, files, leave_out: [...changes].filter(([, f]) => f === null).map(([p]) => p)}});
-    const out = {id: r.id, url: r.url, title: r.title, files: [...changes.keys()], elsewhere: r.patches.filter(p => p.copied).map(p => ({repo: p.repo, files: p.files}))};
+    const out = {kind: r.kind, id: r.id, version: r.version, url: r.url, title: r.title, old: r.on_old_version ? r.newest : 0, files: [...changes.keys()], elsewhere: r.patches.filter(p => p.copied).map(p => ({repo: p.repo, files: p.files}))};
     if (into) {
       const e = (this.state.lock().set.entries ?? []).find(x => x.package_id === record.id);
       if (e?.install?.owner !== 'git') throw new Error('The board owns this package, so there is no repository to write a branch in.');
@@ -289,6 +289,7 @@ export class Client {
     const all = places(ctx, pkg);
     const seen = have ? this.inspect(have) : {edited: [], gone: []};
     const force = restore === e.name;
+    if (have) this.#settled(have, all, seen);
     if (have) {
       have.edited = seen.edited.map(({id, dir, files}) => ({id, dir, files}));
       if (force && seen.edited.length) this.#keep(have, seen.edited);
@@ -296,7 +297,7 @@ export class Client {
       delete have.conflict;
       if (force) have.edited = [];
     }
-    const next = {id: e.package_id, project: e.project_id, projectName: e.project, name: e.name, version: target.version, tree: target.tree, list: target.list, places: {}, edited: [],
+    const next = {id: e.package_id, project: e.project_id, projectName: e.project, name: e.name, agents: e.agents, version: target.version, tree: target.tree, list: target.list, places: {}, edited: [],
       previous: have ? (have.tree === target.tree ? have.previous : target.held ? null : {version: have.version, tree: have.tree, list: have.list}) : null, ...(have?.hold ? {hold: have.hold} : {}), at: have?.at ?? ''};
     if (have?.hold && !target.held) delete next.hold;
 
@@ -332,6 +333,18 @@ export class Client {
     if (moved) next.at = new Date().toISOString();
     if (steps.length) this.#swap(lock, key, next, steps); else { lock.packages[key] = next; this.state.saveLock(lock); }
     return {key, pkg, all, changed: moved, leaving, before: have};
+  }
+
+  /** An edit that came back as the new version is no edit any more. The lock file learns what is there, and the swap finds it done. */
+  #settled(have, all, seen) {
+    const coming = new Map(all.flatMap(p => (p.units ?? []).filter(u => u.files).map(u => [u.dir, listOf(u.files)])));
+    const loose = list => list.filter(f => !/^\.(?:claude|codex)-plugin\/plugin\.json$/.test(f[0]));
+    seen.edited = seen.edited.filter(({id, dir}) => {
+      const want = coming.get(dir), now = existsSync(dir) ? listOf(readTree(dir)) : null;
+      if (!want || !now || !have.places[id]?.units?.[dir] || differences(loose(want), loose(now)).length) return true;
+      have.places[id].units[dir] = {files: now};
+      return false;
+    });
   }
 
   /** Names for folders on the same disk as their target, but outside every folder an agent searches. */
@@ -408,7 +421,7 @@ export class Client {
     for (const {key, pkg, all, leaving, before} of work) {
       const record = lock.packages[key];
       for (const id of leaving) {
-        const old = places({...ctx, agents: detect(this.env, {})}, {...pkg, agents: {}}).find(p => p.id === id);
+        const old = places({...ctx, agents: detect(this.env, {})}, {...pkg, agents: before.agents ?? {}}).find(p => p.id === id);
         if (old?.tool) queue(lines, old.tool.line, () => old.tool.remove());
       }
       for (const place of all) {
@@ -462,7 +475,7 @@ export class Client {
     record.edited = edited;
     if (edited.length) { record.leaving = true; this.state.saveLock(lock); return false; }
     // The agents let go of it first, while the folder they read it from is still there.
-    const pkg = {key, name: record.name, project: record.project, projectName: record.projectName, agents: {}, tree: record.tree, version: record.version, files: new Map(record.list.map(([path, x, , hash]) => [path, {bytes: this.#maybe(hash), x: Boolean(x)}]))};
+    const pkg = {key, name: record.name, project: record.project, projectName: record.projectName, agents: record.agents ?? {}, tree: record.tree, version: record.version, files: new Map(record.list.map(([path, x, , hash]) => [path, {bytes: this.#maybe(hash), x: Boolean(x)}]))};
     for (const place of places({...ctx, agents: detect(this.env, {})}, pkg)) if (place.tool && record.places[place.id]?.ours && !record.places[place.id].removed) {
       await place.tool.remove();
     }
@@ -559,7 +572,7 @@ export class Client {
     if (!found.length) throw new Error(`"${name}" is not installed here.`);
     const ctx = this.#context(lock), changes = new Map(), clash = [];
     for (const [key, p] of found) {
-      const entry = {package_id: p.id, project_id: p.project, project: p.projectName, name: p.name, agents: {}};
+      const entry = {package_id: p.id, project_id: p.project, project: p.projectName, name: p.name, agents: p.agents ?? {}};
       const pkg = this.#package(entry, p);
       const where = new Map();
       for (const place of places(ctx, pkg)) {

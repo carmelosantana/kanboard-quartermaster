@@ -58,7 +58,7 @@ final class Door
                 'files' => $devices->files($device, $body['hashes'] ?? null),
                 'report' => $devices->report($device, $body),
                 'push' => $this->app->sources->push($body),
-                'propose' => $this->app->proposals->propose($body['package_id'] ?? 0, $body['base'] ?? 0, $body['title'] ?? '', $body['files'] ?? [], $body['leave_out'] ?? [], $body['note'] ?? '', $device['name']),
+                'propose' => $this->app->proposals->sendBack($body, $device['name']),
                 'enrol' => $devices->redeem($body['code'] ?? '', $body['name'] ?? '', $body['client'] ?? '', $body['platform'] ?? ''),
             }, $server);
         } catch (AccessDeniedException) {

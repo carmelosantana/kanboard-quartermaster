@@ -118,10 +118,12 @@ final class Devices
         foreach ($reports as $r) {
             $packages[] = $this->state(['package_id' => (int) $r['package_id'], 'project_id' => (int) $r['project_id'], 'name' => $r['name'], 'project' => '', 'install' => null, 'offered' => null, 'decision' => ''], $r, $unseen) + ['left' => true];
         }
-        $states = array_column($packages, 'state');
+        // Only what the computer reported counts. One agent that lacks something shows, even when the package is in place elsewhere.
+        $counts = array_count_values([...array_column($packages, 'state'), ...array_column(array_merge(...array_column($packages, 'attention')), 'state')]);
+        ksort($counts);
         return [
             'device_id' => (int) $d['id'], 'name' => $d['name'], 'platform' => $d['platform'], 'client' => $d['client'], 'created_at' => (int) $d['created_at'], 'seen_at' => (int) $d['seen_at'],
-            'unseen' => $unseen, 'in_step' => !$unseen && (int) $d['number'] === $set['number'] && array_intersect($states, ['behind', 'edited', 'conflict', 'failed']) === [],
+            'unseen' => $unseen, 'in_step' => !$unseen && (int) $d['seen_at'] > 0 && (int) $d['number'] === $set['number'] && array_diff_key($counts, ['current' => 1]) === [], 'counts' => (object) $counts,
             'agents' => json_decode($d['agents'], true), 'warnings' => json_decode($d['warnings'], true), 'packages' => $packages,
         ];
     }
@@ -139,10 +141,12 @@ final class Devices
             $newer => $entry['decision'] === 'no' ? 'declined' : 'waiting',
             default => 'current',
         };
+        $places = json_decode($report['places'] ?? '[]', true);
         return [
             'package_id' => $entry['package_id'], 'project_id' => $entry['project_id'], 'project' => $entry['project'], 'name' => $entry['name'], 'state' => $state,
+            'attention' => array_values(array_filter($places, static fn (array $p): bool => ($p['state'] ?? 'current') !== 'current')),
             'version' => $have === '' ? 0 : (int) $this->app->db->value('SELECT MAX(number) FROM qm_versions WHERE package_id = ? AND tree = ?', [$entry['package_id'], $have]),
-            'wanted' => $entry['install']['version'] ?? 0, 'offered' => $entry['offered']['version'] ?? 0, 'note' => $report['note'] ?? '', 'places' => json_decode($report['places'] ?? '[]', true), 'at' => (int) ($report['at'] ?? 0),
+            'wanted' => $entry['install']['version'] ?? 0, 'offered' => $entry['offered']['version'] ?? 0, 'note' => $report['note'] ?? '', 'places' => $places, 'at' => (int) ($report['at'] ?? 0),
         ];
     }
 

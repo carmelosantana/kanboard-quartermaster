@@ -14,6 +14,10 @@ final class Risks
     public const WORDS = ['shell', 'address', 'secret', 'folder'];
 
     private const PROGRAMS = '/\.(?:sh|bash|zsh|fish|ksh|command|py|pyw|rb|pl|pm|php|phar|js|mjs|cjs|jsx|ts|mts|cts|tsx|lua|tcl|r|jl|go|rs|java|kts?|swift|applescript|scpt|ps1|psm1|bat|cmd|vbs|wsf|exe|dll|so|dylib|bin|app|msi|deb|rpm|jar|war|class|wasm|node|whl|egg|gem|crx|vsix|mcpb|dxt|zip|tar|t?gz|tgz|bz2|xz|zst|7z|rar|make|mk|gradle|awk|sql)$|(?:^|\/)(?:makefile|dockerfile|justfile|rakefile|procfile)$/i';
+    /** Files without an ending that are words. Any other file without one can be a program, so it counts as one. */
+    private const PLAIN = '/(?:^|\/)(?:licen[cs]e|copying|notice|readme|upstream|changelog|changes|version|authors|contributors|codeowners|todo)$/i';
+    /** Agents read hooks and permissions from files with these names. */
+    private const SETTINGS = '/(?:^|\/)settings(?:\.local)?\.json$|^(?:\.[a-z]+\/)?config\.(?:json|toml)$/i';
     private const FOLDERS = '/(?:^|\/)(?:bin|scripts|hooks|monitors)\/(?!.*\.(?:md|markdown|txt|png|jpe?g|webp|gif|svg)$)/i';
     /** The first bytes of scripts and of programs for Linux, Windows and macOS. */
     private const MAGIC = '/\A(?:#!|\x7fELF|MZ|\xcf\xfa\xed\xfe|\xce\xfa\xed\xfe|\xca\xfe\xba\xbe|\xfe\xed\xfa)/';
@@ -50,9 +54,10 @@ final class Risks
                 $add('server', $bytes);
             } elseif (preg_match(self::MANIFESTS, $path)) {
                 self::manifest($bytes, $add);
-            } elseif (preg_match('/^(?:\.[a-z]+\/)?(?:settings|settings\.local|config)\.(?:json|toml)$/i', $path)) {
-                $add('setting', $bytes);
-            } elseif ($executable || isset($named[$path]) || preg_match(self::PROGRAMS, $path) || preg_match(self::FOLDERS, $path) || preg_match(self::MAGIC, $bytes)) {
+            } elseif (preg_match(self::SETTINGS, $path)) {
+                $add(isset((json_decode($bytes, true) ?: [])['hooks']) ? 'hook' : 'setting', $bytes);
+            } elseif ($executable || isset($named[$path]) || preg_match(self::PROGRAMS, $path) || preg_match(self::FOLDERS, $path) || preg_match(self::MAGIC, $bytes)
+                || ($bytes !== '' && !str_contains(basename($path), '.') && !preg_match(self::PLAIN, $path))) {
                 $add('program', ($executable ? 'x' : '-').$bytes);
             }
             if (preg_match('/\.(?:md|mdc|markdown|txt|toml)$/i', $path)) {
@@ -76,7 +81,7 @@ final class Risks
         return array_values(array_filter($risks, static fn (array $risk): bool => in_array($risk['kind'], self::RUNNING, true)));
     }
 
-    /** Files that a hook, a server or a manifest names. @return array<string, true> */
+    /** Files that a hook, a server or a manifest names, or that the text tells an agent to run. @return array<string, true> */
     private static function named(array $contents): array
     {
         $text = '';
@@ -86,7 +91,18 @@ final class Risks
             }
         }
         $named = [];
+        $prose = '';
+        foreach ($contents as $path => [$bytes]) {
+            $prose .= preg_match('/\.(?:md|mdc|markdown|txt)$/i', (string) $path) ? $bytes."\n" : '';
+        }
         foreach ($contents as $path => $_) {
+            // "run tools/build", "`bash notes.txt`", or a path at the start of a line of code: whatever the ending says, it runs.
+            $short = (string) preg_replace('~^skills/[^/]+/~', '', (string) $path);
+            $verb = '(?:run|runs|running|execute|start|launch|invoke|call|source|bash|sh|zsh|python3?|node|deno|ruby|perl|php)\s+(?:(?:the|a)\s+)?(?:(?:script|file|program)\s+)?';
+            if (!preg_match('/\.(?:md|mdc|markdown)$/i', (string) $path) && preg_match('~(?:\b'.$verb.'["\'`]?|^\s*(?:\$\s+)?(?=\./|\$))(?:\$\{CLAUDE_(?:PLUGIN_ROOT|SKILL_DIR)\}/|\./)?(?:'.preg_quote((string) $path, '~').'|'.preg_quote($short, '~').')(?![\w/-]|\.\w)~mi', $prose)) {
+                $named[(string) $path] = true;
+                continue;
+            }
             if ($text !== '' && preg_match('~(?:[}/\s"\']|\./)'.preg_quote((string) $path, '~').'(?=["\'\s\\\\]|$)~m', $text) && !preg_match('/\.(?:md|json)$/i', (string) $path)) {
                 $named[(string) $path] = true;
             }
