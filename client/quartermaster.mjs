@@ -16,11 +16,16 @@ const HELP = `quartermaster ${VERSION}: keeps the skills of your agents in step 
   resume <package>                         take the newer version after all
   restore <package>                        put back a copy that was edited or removed here (a copy is kept)
   link <project number> <folder>           say where a project lies here; its skills go there. "unlink" takes them away
+  push <checkout> [--package <name>] [--project <number>] [--watch]
+                                           send the packages of its newest commit; a person releases them on Kanboard
+  propose <package> [--title <text>] [--into <checkout>]
+                                           send what you changed in a copy here; --into also writes a branch there
   leave [--clear]                          forget the board; --clear also removes what it installed
 
   Every command takes --json. Accepting new versions happens on your Kanboard or in Beige Code, never here.`;
 
-const options = {json: {type: 'boolean'}, against: {type: 'string'}, name: {type: 'string'}, every: {type: 'string'}, clear: {type: 'boolean'}, 'accept-older': {type: 'boolean'}, quiet: {type: 'boolean'}, help: {type: 'boolean', short: 'h'}, version: {type: 'boolean'}, wait: {type: 'string'}};
+const options = {json: {type: 'boolean'}, against: {type: 'string'}, name: {type: 'string'}, every: {type: 'string'}, clear: {type: 'boolean'}, 'accept-older': {type: 'boolean'}, quiet: {type: 'boolean'}, help: {type: 'boolean', short: 'h'}, version: {type: 'boolean'}, wait: {type: 'string'},
+  package: {type: 'string', multiple: true}, project: {type: 'string'}, watch: {type: 'boolean'}, force: {type: 'boolean'}, title: {type: 'string'}, note: {type: 'string'}, into: {type: 'string'}, branch: {type: 'string'}};
 
 /** @returns {Promise<number>} the exit code: 0 all right, 1 something needs a look, 2 it did not work, 3 Kanboard is away */
 async function main() {
@@ -42,6 +47,16 @@ async function main() {
     case 'sync': need(0, 'sync'); return synced(await sync());
     case 'undo': case 'resume': case 'restore': return synced(await sync({[command]: need(1, `${command} <package>`)[0]}));
     case 'link': case 'unlink': { const [project, folder] = need(2, `${command} <project number> <folder>`); if (!/^[1-9]\d*$/.test(project)) throw new Error('The first word is the number of the project on Kanboard.'); client.link(Number(project), folder, command === 'link'); return client.enrolled() ? synced(await sync()) : 0; }
+    case 'push': {
+      const r = await client.push(client.env.expand(need(1, 'push <checkout>')[0]), {only: o.package ?? [], project: Number(o.project ?? 0), force: o.force, watch: o.watch});
+      tell(r, x => [`${x.repo} at ${x.commit.slice(0, 10)}: ${x.packages.filter(p => p.state === 'new').length} new, ${x.packages.filter(p => p.state === 'same').length} the same, ${x.packages.filter(p => !['new', 'same'].includes(p.state)).length} not sent. A person releases them on Kanboard.`, ...(x.dirty ? ['Changes that are not committed were not sent.'] : []), ...(x.elsewhere.length ? [`These lie in other repositories and were not sent: ${x.elsewhere.join(', ')}`] : []), ...x.packages.flatMap(p => p.warnings.map(w => `${p.name}: ${w}`))]);
+      return r.packages.some(p => p.state === 'failed') ? 1 : 0;
+    }
+    case 'propose': {
+      const r = await client.propose(need(1, 'propose <package>')[0], {title: o.title, note: o.note, into: o.into, to: o.branch});
+      tell(r, x => [`Suggested: ${x.title} (${x.files.length} ${x.files.length === 1 ? 'file' : 'files'})`, x.url, ...(x.branch ? [`Branch ${x.branch.branch} is in ${client.env.short(x.branch.root)}. Nothing was pushed.`] : []), ...x.elsewhere.map(e => `Some files come from ${e.repo}. Change them there: ${e.files.join(', ')}`)]);
+      return 0;
+    }
     case 'leave': tell(await client.leave({clear: o.clear}), r => [r.left ? `This computer left ${r.left}.` : 'This computer was not connected.', ...(r.kept.length ? [`Kept because you edited them: ${r.kept.join(', ')}`] : [])]); return 0;
     case 'run': {
       const every = Math.max(60, Number(o.every ?? 900)) * 1000;
@@ -60,6 +75,7 @@ async function main() {
 function showSync(r) {
   return [
     ...(r.away ? [`Kanboard is away: ${r.away} What is installed stays as it is.`] : []),
+    ...(r.sent ?? []).map(c => `${c.name} ${c.version} was sent and waits for a release`),
     ...r.changed.map(c => c.version ? `${c.name} is now version ${c.version}` : `${c.name} was removed`),
     ...(r.changed.length || r.away ? [] : ['Nothing to do.']),
     ...r.packages.filter(p => p.state !== 'current').map(p => `${p.name}: ${p.state}. ${p.note}`),

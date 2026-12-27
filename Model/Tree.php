@@ -110,4 +110,12 @@ final class Tree
             'gone' => $names(array_diff_key($old, $new)),
         ];
     }
+
+    /** Every path that is not the same in both, sorted. @return list<string> */
+    public static function changed(array $old, array $new): array
+    {
+        $paths = array_merge(...array_values(self::difference($old, $new)));
+        sort($paths, SORT_STRING);
+        return $paths;
+    }
 }

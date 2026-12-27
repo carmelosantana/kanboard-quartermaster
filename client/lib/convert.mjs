@@ -1,6 +1,5 @@
 // Turns a package as the board keeps it into what one place needs, and an edited copy back into the package's own words.
 // Whoever changes what comes out raises CONVERTER: then every place is written again although the package is the same.
-import {isLitter} from './files.mjs';
 
 export const CONVERTER = '1';
 export const MARKET = 'quartermaster';
@@ -19,7 +18,7 @@ export function whole(files, {name, tree, folder, hooks = true, scoped = false})
   const out = new Map();
   const at = slash(folder);
   for (const [path, f] of files) {
-    if (isLitter(path) || (!hooks && isRunning(path))) continue;
+    if (!hooks && isRunning(path)) continue;
     if (!isMarkdown(path) || !f.bytes.includes('${CLAUDE_')) { out.set(path, f); continue; }
     const skill = scoped && /^skills\/[^/]+(?=\/)/.exec(path)?.[0];
     const t = text(f).replaceAll(ROOT, at);
@@ -59,7 +58,7 @@ export function flat(files, {name, skill, folder, root}) {
   const siblings = new Set(skillsOf(files));
   const out = new Map();
   for (const [path, f] of files) {
-    if (!path.startsWith(prefix) || isLitter(path)) continue;
+    if (!path.startsWith(prefix)) continue;
     const to = path.slice(prefix.length);
     if (!isMarkdown(to)) { out.set(to, f); continue; }
     let t = text(f).replaceAll(ROOT, slash(root)).replaceAll(SKILL, slash(folder));

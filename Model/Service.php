@@ -126,7 +126,7 @@ final class Service
         ];
     }
 
-    private function row(array $package, mixed $version): array
+    public function row(array $package, mixed $version): array
     {
         $number = Input::number($version, 'version') ?: (int) $package['head'];
         return $this->app->packages->version((int) $package['id'], $number) ?? throw new InvalidArgumentException("There is no version $number.");
@@ -292,6 +292,7 @@ final class Service
         if ($version !== null && $this->app->access->isAgent($user)) {
             $this->byRule($package, $version);
         }
+        $version === null || $this->app->proposals->settle((int) $package['id']);
         return $this->saved($this->app->packages->find((int) $package['id']), $version, $contents);
     }
 

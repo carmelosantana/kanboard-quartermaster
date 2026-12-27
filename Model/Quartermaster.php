@@ -15,6 +15,8 @@ use Pimple\Container;
  * @property-read Service $service
  * @property-read People $people
  * @property-read Devices $devices
+ * @property-read Proposals $proposals
+ * @property-read Sources $sources
  * @property-read Door $door
  */
 final class Quartermaster
@@ -38,6 +40,8 @@ final class Quartermaster
             'service' => new Service($this),
             'people' => new People($this),
             'devices' => new Devices($this),
+            'proposals' => new Proposals($this),
+            'sources' => new Sources($this),
             'door' => new Door($this),
         };
     }

@@ -11,16 +11,15 @@ import {Away, Board, Refused, address} from './board.mjs';
 import {CONVERTER, back, market} from './convert.mjs';
 import {NEXT, TITLES, copyOf, detect, lacking, places} from './agents.mjs';
 import {Env, real} from './env.mjs';
-import {checkPaths, differences, isLitter, listHash, listOf, readTree, remove, rename, sha, writeFile, writeTree} from './files.mjs';
+import {checkPaths, differences, listHash, listOf, readTree, remove, rename, sha, writeFile, writeTree} from './files.mjs';
 import {State} from './state.mjs';
-import {treeAt} from './git.mjs';
+import {branch, push, repository, treeAt} from './git.mjs';
 import {excludes} from './checkouts.mjs';
 import {oldInstaller} from './old.mjs';
 
 export const VERSION = '0.1.0';
 const STAGE = '.quartermaster-stage';
 const keyOf = e => `${e.package_id}:${e.project_id}`;
-const clean = files => new Map([...files].filter(([p]) => !isLitter(p)));
 
 export class Client {
   constructor({env = new Env(), say = () => {}} = {}) {
@@ -81,6 +80,60 @@ export class Client {
     return on ? [...list, path] : list;
   }
 
+  // Sending
+
+  /** Sends the packages of a checkout's newest commit. With watch, every run of this client looks for new commits there. */
+  async push(folder, {only = [], project = 0, force = false, watch = false} = {}) {
+    const board = this.#board();
+    const result = await push(this.env, board, folder, {only, project, force, say: this.say});
+    if (watch) {
+      const config = this.state.config(), at = this.env.short((await repository(this.env, folder)).root);
+      this.state.saveConfig({...config, watch: [...(config.watch ?? []).filter(w => w.folder !== at), {folder: at, project, only, commit: result.commit}]});
+    }
+    return result;
+  }
+
+  /** New commits of the checkouts this computer watches. */
+  async #watched() {
+    const config = this.state.config(), out = [];
+    for (const w of config.watch ?? []) {
+      try {
+        const at = await repository(this.env, this.env.expand(w.folder));
+        if (at.commit === w.commit) continue;
+        const r = await push(this.env, this.#board(), at.root, {only: w.only ?? [], project: w.project ?? 0});
+        const bad = r.packages.filter(p => p.state === 'failed');
+        if (!bad.length) w.commit = at.commit;
+        out.push(...r.packages.filter(p => p.state === 'new').map(p => ({name: p.name, version: p.version})));
+        this.troubles.push(...bad.map(p => `${p.name} could not be sent from ${w.folder}: ${p.note}`));
+      } catch (e) { this.troubles.push(`Nothing was sent from ${w.folder}: ${e.message}`); }
+    }
+    if (config.watch?.length) this.state.saveConfig(config);
+    return out;
+  }
+
+  #board() {
+    const config = this.state.config();
+    if (!config.token) throw new Error('This computer is not enrolled yet. Make a code under "My devices" on your Kanboard and run: quartermaster enrol <address> <code>');
+    return new Board(config);
+  }
+
+  /** Sends what someone changed in a copy here as a suggestion for its package. The copy stays as it is. */
+  async propose(name, {title, note = '', into = '', to = ''} = {}) {
+    const {record, changes, clash} = this.edits(name);
+    if (!changes.size) throw new Error(`Nothing of "${name}" is changed here.`);
+    if (clash.length) throw new Error(`Two copies here have different changes in the same file: ${clash.join(', ')}. Make them the same first.`);
+    const files = [...changes].filter(([, f]) => f !== null).map(([path, f]) => ({path, content_base64: f.bytes.toString('base64'), executable: f.x}));
+    const r = await this.#board().ask('propose', {body: {package_id: record.id, base: record.version, title: title || `Changes to ${name} from ${this.state.config().device}`, note, files, leave_out: [...changes].filter(([, f]) => f === null).map(([p]) => p)}});
+    const out = {id: r.id, url: r.url, title: r.title, files: [...changes.keys()], elsewhere: r.patches.filter(p => p.copied).map(p => ({repo: p.repo, files: p.files}))};
+    if (into) {
+      const e = (this.state.lock().set.entries ?? []).find(x => x.package_id === record.id);
+      if (e?.install?.owner !== 'git') throw new Error('The board owns this package, so there is no repository to write a branch in.');
+      const path = /, folder (.*?)(?:, branch|$)/.exec(e.install.source)?.[1] ?? '';
+      out.branch = await branch(this.env, this.env.expand(into), {name, commit: r.commit, path, branch: to || `quartermaster/${name}-${r.id}`, title: r.title, changes});
+    }
+    return out;
+  }
+
   platform() { return `${this.env.platform} ${release().split('.')[0]} ${arch()}`; }
 
   #context(lock) {
@@ -102,6 +155,8 @@ export class Client {
       const board = new Board(config);
       const changed = [];
       let away = '';
+      this.troubles = [];
+      const sent = await this.#watched();
       try {
         await this.#ask(board, lock, acceptOlder);
       } catch (e) {
@@ -137,7 +192,7 @@ export class Client {
       if (!away) away = await this.#send(board, lock, report);
       this.#sweep(lock);
       this.state.saveLock(lock);
-      return {...report, changed, away, traffic: board.traffic, waiting: this.waiting(lock)};
+      return {...report, changed, sent, away, traffic: board.traffic, waiting: this.waiting(lock)};
     }, {wait});
   }
 
@@ -162,7 +217,7 @@ export class Client {
       try {
         if (!Array.isArray(list) || listHash(list) !== e.install.tree) throw new Error('The list of files does not match the version Kanboard named. Nothing was installed from it.');
         checkPaths(list.map(f => f[0]));
-        const git = await this.#git(e, lock.set.trees[e.install.tree]);
+        const git = await this.#git(e);
         if (git) throw new Error(git);
       } catch (error) { failed.set(keyOf(e), error.message); continue; }
       for (const f of list) if (!this.state.has(f[3])) (need.get(f[3]) ?? need.set(f[3], []).get(f[3])).push(keyOf(e));
@@ -180,9 +235,9 @@ export class Client {
   }
 
   /** A package that Git owns is compared with Git itself where this computer has that commit, so the board alone cannot slip something in. */
-  async #git(e, list) {
+  async #git(e) {
     if (e.install.owner !== 'git' || !e.install.commit) return '';
-    const seen = await treeAt(this.env, this.state.config(), e.install.source, e.install.commit);
+    const seen = await treeAt(this.env, this.state.config(), e.name, e.install.source, e.install.commit);
     return seen === null || seen === e.install.tree ? '' : `The files Kanboard sent are not the ones Git has at ${e.install.commit.slice(0, 10)}. Nothing was installed from it.`;
   }
 
@@ -216,11 +271,11 @@ export class Client {
     for (const [id, place] of Object.entries(record.places)) {
       for (const [dir, unit] of Object.entries(place.units ?? {})) {
         if (unit.link) { if (linkTo(dir) !== unit.link) (exists(dir) ? edited.push({id, dir, files: ['']}) : gone.push(id)); continue; }
-        const now = existsSync(dir) ? readTree(dir) : null;
+        const now = existsSync(dir) ? readTree(dir, unit.files.map(f => f[0])) : null;
         if (now === null) gone.push(id);
         else { const files = differences(unit.files, listOf(now)); if (files.length) edited.push({id, dir, files}); }
       }
-      const copy = place.copy && existsSync(place.copy.dir) ? differences(place.copy.files, listOf(readTree(place.copy.dir))) : [];
+      const copy = place.copy && existsSync(place.copy.dir) ? differences(place.copy.files, listOf(readTree(place.copy.dir, place.copy.files.map(f => f[0])))) : [];
       if (copy.length) edited.push({id, dir: place.copy.dir, files: copy});
     }
     return {edited, gone: [...new Set(gone)]};
@@ -254,7 +309,7 @@ export class Client {
       const removed = !force && old && place.id !== 'root' && (old.removed || seen.gone.includes(place.id));
       if (removed) { row.removed = true; continue; }
       for (const unit of place.units ?? []) {
-        const files = unit.link ? null : clean(unit.files);
+        const files = unit.link ? null : unit.files;
         const was = old?.units?.[unit.dir];
         const record = unit.link ? {link: unit.link} : {files: listOf(files)};
         const here = exists(unit.dir);
@@ -392,7 +447,7 @@ export class Client {
     const made = place.tool.find();
     if (made === null) throw new Error(`${TITLES[place.agent]} says it installed ${record.name}, but its copy is not there.`);
     if (place.tool.shared) { if (!place.tool.fresh()) throw new Error(`${TITLES[place.agent]} still has the version before.`); } else {
-      const copy = readTree(made);
+      const copy = readTree(made, listOf(given).map(f => f[0]));
       const lacks = lacking(place, given, copy);
       if (lacks.length) throw new Error(`${TITLES[place.agent]} has other files than it was given: ${lacks.slice(0, 3).join(', ')}`);
       row.copy = {dir: made, files: listOf(copy)};
@@ -479,7 +534,7 @@ export class Client {
   }
 
   warnings(ctx = this.#context(this.state.lock())) {
-    const out = [];
+    const out = [...this.troubles ?? []];
     const old = oldInstaller(this.env);
     if (old.timer) out.push('The old installer still runs every 15 minutes (skills-sync.timer) and writes into the same folders. Switch it off before you take skills over.');
     for (const a of ctx.agents) for (const folder of a.linked ?? []) {

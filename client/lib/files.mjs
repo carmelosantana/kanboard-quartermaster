@@ -34,14 +34,17 @@ export function checkPaths(paths) {
   for (const path of seen) for (let at = path.lastIndexOf('/'); at > 0; at = path.lastIndexOf('/', at - 1)) if (seen.has(path.slice(0, at))) throw new Error('Kanboard named a file and a folder alike: ' + path);
 }
 
-/** Everything in a folder, or null when there is none. A link is kept as what it is, so it never equals a file. */
-export function readTree(folder) {
+/**
+ * Everything in a folder, or null when there is none. A link is kept as what it is, so it never equals a file.
+ * @param known paths that count even if they look like litter, because a package brought them
+ */
+export function readTree(folder, known = []) {
   if (!existsSync(folder)) return null;
-  const files = new Map();
+  const files = new Map(), ours = new Set(known.filter(isLitter).flatMap(p => p.split('/').map((_, i, a) => a.slice(0, i + 1).join('/'))));
   const walk = prefix => {
     for (const entry of readdirSync(join(folder, prefix), {withFileTypes: true})) {
       const path = prefix ? prefix + '/' + entry.name : entry.name;
-      if (isLitter(path)) continue;
+      if (isLitter(path) && !ours.has(path)) continue;
       if (entry.isDirectory()) walk(path);
       else if (entry.isSymbolicLink()) files.set(path, {bytes: Buffer.from('link to ' + readlinkSync(join(folder, path))), x: false, link: true});
       else if (entry.isFile()) files.set(path, {bytes: readFileSync(join(folder, path)), x: executable(join(folder, path))});
