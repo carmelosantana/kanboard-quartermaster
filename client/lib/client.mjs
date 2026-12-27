@@ -45,7 +45,7 @@ export class Client {
   /** With a token that Kanboard already gave, as Beige Code does it. */
   connect({url, token, user = '', device = hostname(), device_id = 0}) {
     this.#free(url, user);
-    this.state.saveConfig({...this.state.config(), url: address(url), token, user, device, device_id});
+    this.state.saveConfig({...this.state.config(), url: address(url), token, user, device, device_id, signed_out: undefined});
     return {url: address(url), user, device};
   }
 
@@ -182,7 +182,10 @@ export class Client {
       const sent = await this.#watched();
       try {
         await this.#ask(board, lock, acceptOlder);
+        if (config.signed_out) this.state.saveConfig({...this.state.config(), signed_out: undefined});
       } catch (e) {
+        // Taken off the list on Kanboard. The token is kept, in case an old backup was restored only for a moment.
+        if (e instanceof Refused && e.status === 401) this.state.saveConfig({...this.state.config(), signed_out: true});
         if (!(e instanceof Away)) throw e;
         away = e.message;
       }
@@ -603,7 +606,7 @@ export class Client {
     const lock = this.state.lock(), config = this.state.config(), ctx = this.#context(lock);
     for (const p of Object.values(lock.packages)) p.edited = this.inspect(p).edited;
     const report = this.#report(ctx, lock, new Map(Object.entries(lock.packages).flatMap(([k, p]) => { const bad = Object.values(p.places).find(x => x.failed); return bad ? [[k, bad.failed]] : []; })));
-    return {enrolled: Boolean(config.token), url: config.url ?? '', user: config.user ?? '', device: config.device ?? '', told_at: lock.told?.at ?? '', asked_at: lock.set.at ?? '', unfinished: this.state.journal() !== null, ...report, waiting: this.waiting(lock)};
+    return {enrolled: Boolean(config.token), signed_out: config.signed_out === true, url: config.url ?? '', user: config.user ?? '', device: config.device ?? '', told_at: lock.told?.at ?? '', asked_at: lock.set.at ?? '', unfinished: this.state.journal() !== null, ...report, waiting: this.waiting(lock)};
   }
 
   /** The edits of one package on this computer, in the package's own words. */

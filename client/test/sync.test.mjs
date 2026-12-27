@@ -330,6 +330,25 @@ test('status reads the disk and asks nobody', async t => {
   assert.deepEqual([s.packages[0].state, s.waiting.packages.map(p => p.name), s.warnings.length, board.asked.length], ['edited', ['harbour'], 1, asked]);
 });
 
+test('a computer that was signed out says so until it is connected again, and keeps what it has', async t => {
+  const board = await fakeBoard(t), c = await computer(board), was = board.token;
+  board.give('orchard', PACK);
+  await c.client.sync();
+  assert.equal(c.client.status().signed_out, false);
+  board.token = 'qmd_new';
+  await assert.rejects(c.client.sync(), /not signed in/);
+  assert.equal(c.client.status().signed_out, true);
+  assert.match(get(c.home, '.codex/skills/orchard-prune/SKILL.md'), /then see/);
+  await c.client.enrol({url: board.url, code: 'GOOD', name: 'desk'});
+  assert.equal(c.client.status().signed_out, false);
+  await c.client.sync();
+  board.token = was;
+  await assert.rejects(c.client.sync(), /not signed in/);
+  board.token = 'qmd_new';
+  await c.client.sync();
+  assert.equal(c.client.status().signed_out, false, 'a board that knows it again is enough');
+});
+
 test('a no is told, so that nothing with a newer version passes for current', async t => {
   const board = await fakeBoard(t), c = await computer(board);
   board.give('orchard', PACK);
