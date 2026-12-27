@@ -56,7 +56,8 @@ abstract class QuartermasterTestCase extends Base
     protected function tearDown(): void
     {
         // Postgres drops the database only when nobody holds the connection any more.
-        unset($this->qm, $this->s);
+        // The dispatcher keeps the plugin's listener, and the test case would keep the dispatcher.
+        unset($this->qm, $this->s, $this->dispatcher);
         parent::tearDown();
         gc_collect_cycles();
     }

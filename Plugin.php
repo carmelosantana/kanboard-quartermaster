@@ -38,6 +38,12 @@ final class Plugin extends Base
         ]]);
     }
 
+    /** Local handlers named by mcp-tools.json. McpServer asks for them; nothing else does. */
+    public function getMcpHandlers(): array
+    {
+        return Tools::handlers($this->container['quartermaster']);
+    }
+
     public function getPluginName() { return 'Quartermaster'; }
     public function getPluginAuthor() { return 'Carmelo Santana'; }
     public function getPluginVersion() { return json_decode((string) file_get_contents(__DIR__.'/plugin.json'), true)['version']; }
