@@ -67,7 +67,7 @@ final class Door
                 'enrol' => $devices->redeem($body['code'] ?? '', $body['name'] ?? '', $body['client'] ?? '', $body['platform'] ?? ''),
             }, $server);
         } catch (AccessDeniedException) {
-            return $this->say($what === 'files' ? 404 : 403, ['error' => $what === 'enrol' ? 'This code is wrong, used or too old. Make a new one under My devices.' : 'That is not there, or not yours.'], $server);
+            return $this->say($what === 'files' ? 404 : 403, ['error' => $what === 'enrol' ? 'This code is wrong, used or too old. Make a new one under My computers.' : 'That is not there, or not yours.'], $server);
         } catch (InvalidArgumentException $e) {
             return $this->say(400, ['error' => $e->getMessage()], $server);
         } catch (Throwable $e) {

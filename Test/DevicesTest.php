@@ -38,7 +38,9 @@ final class DevicesTest extends QuartermasterTestCase
         [$status, $answer] = $this->ask('enrol', '', ['code' => strtolower($code), 'name' => 'tom-laptop', 'platform' => 'linux', 'client' => '0.1.0']);
         $this->assertSame([200, 'tom'], [$status, $answer['user']]);
         $this->assertSame(200, $this->ask('check', $answer['token'])[0]);
-        $this->assertSame(403, $this->ask('enrol', '', ['code' => $code, 'name' => 'x'])[0], 'used');
+        [$status, $wrong] = $this->ask('enrol', '', ['code' => $code, 'name' => 'x']);
+        $this->assertSame(403, $status, 'used');
+        $this->assertStringContainsString('My computers', $wrong['error'], 'the name of the page that makes a new code');
         $this->as($this->tom);
         $code = $this->qm->devices->invite('Other')['code'];
         $this->now += 601;

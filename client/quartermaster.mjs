@@ -9,7 +9,7 @@ import {timer} from './lib/timer.mjs';
 const HELP = `quartermaster ${VERSION}: keeps the skills of your agents in step with your Kanboard
 
   check [--against <marketplace folder>]   list every skill of every agent here; changes nothing
-  enrol <address> <code> [--name <name>]   connect this computer, with a code from "My devices"
+  enrol <address> <code> [--name <name>]   connect this computer, with a code from "My computers"
   status                                   what is installed here and what waits
   sync                                     bring this computer in step now
   run [--every <seconds>]                  the same again and again, until you stop it

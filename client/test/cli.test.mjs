@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
-import {existsSync} from 'node:fs';
+import {existsSync, readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import test from 'node:test';
 import {fileURLToPath} from 'node:url';
@@ -50,4 +50,10 @@ test('check sees every copy, whoever made it, and changes nothing', async () => 
   assert.deepEqual(by.codex.skills.map(s => [s.name, s.state]), [['mine', 'other'], ['orchard:prune', 'same']]);
   assert.deepEqual([by.codex.missing, by.cursor.skills[0].state, by.cursor.skills[0].from], [['orchard:graft'], 'differs', 'the old installer']);
   assert.deepEqual([drift[0].name, r.code, existsSync(join(home, '.local')), get(home, '.config')], ['orchard:prune', 1, false, null]);
+});
+
+test('the client names the page of Kanboard as Kanboard does', () => {
+  const said = ['../quartermaster.mjs', '../lib/client.mjs'].map(f => readFileSync(new URL(f, import.meta.url), 'utf8')).join('\n');
+  assert.doesNotMatch(said, /My devices/);
+  assert.match(said, /My computers/);
 });
