@@ -76,3 +76,27 @@ export async function people() {
   await rpc('admin', 'adoptAgent', {agent_user_id: Number(ids.robo), owner_user_id: Number(ids.ada), kind: 'claude'});
   return Object.fromEntries(Object.entries(ids).map(([k, v]) => [k, Number(v)]));
 }
+
+export const inside = (...args) => run('docker', ['exec', 'kb-e2e-quartermaster', ...args]).then(r => { if (r.code) throw new Error(r.out + r.err); return r.out.trim(); });
+export const sql = text => inside('php', '-r', '$d = new PDO("sqlite:/var/www/app/data/db.sqlite"); $d->setAttribute(PDO::ATTR_ERRMODE, 2); echo $d->exec($argv[1]);', text);
+
+/** Kanboard's own pages as a signed-in person sends them: with a session, a form and its token, but no JavaScript. */
+export async function pages(user) {
+  const jar = new Map();
+  const go = async (path, fields) => {
+    const r = await fetch(new URL(path, URL_BOARD), {redirect: 'manual', headers: {Cookie: [...jar].map(c => c.join('=')).join('; ')}, ...(fields ? {method: 'POST', body: new URLSearchParams(fields)} : {})});
+    for (const c of r.headers.getSetCookie()) { const [k, ...v] = c.split(';')[0].split('='); jar.set(k, v.join('=')); }
+    const to = r.headers.get('location'), text = await r.text();
+    return to ? go(to) : text;
+  };
+  const plain = s => s.replaceAll('&amp;', '&').replaceAll('&quot;', '"').replaceAll('&#039;', "'");
+  /** Opens a page, fills in its form for this action and presses a button. */
+  const submit = async (path, action, more) => {
+    const form = [...(await go(path)).matchAll(/<form[^>]*action="([^"]*)"[^>]*>([\s\S]*?)<\/form>/g)].find(f => plain(f[1]).includes(action));
+    if (!form) throw new Error(`${path} has no form for ${action}`);
+    const hidden = [...form[2].matchAll(/<input type="hidden" name="([^"]*)" value="([^"]*)"/g)].map(m => [plain(m[1]), plain(m[2])]);
+    return go(plain(form[1]), {...Object.fromEntries(hidden), ...more});
+  };
+  await submit('?controller=AuthController&action=login', 'AuthController', {username: user, password: user === 'admin' ? 'admin' : `${user}-password`});
+  return {go, submit, page: (action, params = {}) => '?' + new URLSearchParams({controller: 'QuartermasterController', action, plugin: 'Quartermaster', ...params})};
+}

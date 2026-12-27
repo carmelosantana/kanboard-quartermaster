@@ -49,13 +49,13 @@ final class Risks
                 $found[$key] ??= ['key' => $key, 'kind' => $kind, 'path' => $path, 'what' => mb_strimwidth(mb_scrub($shown, 'UTF-8'), 0, 200, '…')];
             };
             if (preg_match(self::HOOKS, $path)) {
-                $add('hook', $bytes);
+                $add('hook', $bytes, self::starts($bytes));
             } elseif (preg_match(self::SERVERS, $path)) {
-                $add('server', $bytes);
+                $add('server', $bytes, self::starts($bytes));
             } elseif (preg_match(self::MANIFESTS, $path)) {
                 self::manifest($bytes, $add);
             } elseif (preg_match(self::SETTINGS, $path)) {
-                $add(isset((json_decode($bytes, true) ?: [])['hooks']) ? 'hook' : 'setting', $bytes);
+                $add(isset((json_decode($bytes, true) ?: [])['hooks']) ? 'hook' : 'setting', $bytes, self::starts($bytes));
             } elseif ($executable || isset($named[$path]) || preg_match(self::PROGRAMS, $path) || preg_match(self::FOLDERS, $path) || preg_match(self::MAGIC, $bytes)
                 || ($bytes !== '' && !str_contains(basename($path), '.') && !preg_match(self::PLAIN, $path))) {
                 $add('program', ($executable ? 'x' : '-').$bytes);
@@ -148,6 +148,26 @@ final class Risks
             $add('command', implode("\n", $m[0]), implode(' ', $m[0]));
         }
         self::words($body, $add);
+    }
+
+    /** The commands and addresses in a file with hooks or servers, for the person who decides. The whole file is shown to them as well. */
+    private static function starts(string $json): string
+    {
+        $found = [];
+        $walk = static function (mixed $at) use (&$walk, &$found): void {
+            if (!is_array($at)) {
+                return;
+            }
+            foreach (['command', 'url', 'prompt'] as $key) {
+                if (is_string($at[$key] ?? null) && $at[$key] !== '') {
+                    $found[] = trim($at[$key].' '.implode(' ', array_filter($key === 'command' && is_array($at['args'] ?? null) ? $at['args'] : [], is_string(...))));
+                }
+            }
+            array_walk($at, $walk(...));
+        };
+        $walk(json_decode($json, true, 32));
+        $found = array_values(array_unique($found));
+        return (count($found) > 1 ? '('.count($found).') ' : '').implode('; ', $found);
     }
 
     /** What the text tells an agent. Known by the words alone, so moving them to another file is not news. */

@@ -173,6 +173,16 @@ final class TreeTest extends TestCase
         $this->assertSame(['b.sh'], array_column(Risks::fresh(self::risks(['a.sh' => '1', 'b.sh' => '1']), $old), 'path'));
     }
 
+    public function testAHookAndAServerSayWhatTheyStart(): void
+    {
+        $what = static fn (string $path, mixed $json): string => self::risks([$path => is_string($json) ? $json : (string) json_encode($json)])[0]['what'];
+        $hook = static fn (string ...$commands): array => ['hooks' => ['Stop' => [['hooks' => array_map(static fn (string $c): array => ['type' => 'command', 'command' => $c], $commands)]]]];
+        $this->assertSame('echo hello', $what('hooks/hooks.json', $hook('echo hello')));
+        $this->assertSame('(2) echo hello; curl https://a.example', $what('.claude/settings.json', $hook('echo hello', 'curl https://a.example')));
+        $this->assertSame('(2) npx -y tool; https://b.example/mcp', $what('.mcp.json', ['mcpServers' => ['a' => ['command' => 'npx', 'args' => ['-y', 'tool']], 'b' => ['url' => 'https://b.example/mcp']]]));
+        $this->assertSame('', $what('hooks/hooks.json', '{broken'), 'then the file is named, and its text is shown below');
+    }
+
     public function testAProgramIsFoundWhateverItLooksLike(): void
     {
         $kinds = static fn (array $files): array => array_map(static fn (array $r): string => $r['kind'].' '.$r['path'], Risks::running(self::risks($files)));
