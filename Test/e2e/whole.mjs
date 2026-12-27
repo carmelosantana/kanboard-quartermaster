@@ -42,6 +42,7 @@ finish();
 /** 2. Both computers run by themselves, as the timer does it, and nobody types anything there. */
 async function edited() {
   const loops = [desk, laptop].map(c => spawn(process.execPath, [client, 'run', '--every', '60'], {env: c.env, stdio: 'ignore'}));
+  process.on('exit', () => { for (const l of loops) l.kill('SIGTERM'); }); // also when another check breaks off
   const reads = (c, text) => c.read('.codex/skills/orchard-notes-prune/SKILL.md')?.includes(text);
   const until = async done => { const from = Date.now(); while (!done() && Date.now() - from < 100000) await wait(250); return Date.now() - from; };
   try {
