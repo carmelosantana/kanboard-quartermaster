@@ -1,7 +1,7 @@
 # A throwaway Kanboard with Quartermaster, made-up data only. Never point it at real data.
 #   docker compose -f Test/e2e/docker-compose.yml up -d     http://127.0.0.1:18431 (admin/admin)
 #   docker compose -f Test/e2e/docker-compose.yml down -v   when done
-# QM_PLUGINS is a folder with released copies of Harbor, McpServer, Agents and Foreman.
+# QM_PLUGINS is a folder with released copies of Harbor, McpServer, Agents, Foreman and ModMenu.
 name: kb-e2e-quartermaster
 
 services:
@@ -21,6 +21,7 @@ services:
       - ${QM_PLUGINS:-../../..}/McpServer:/var/www/app/plugins/McpServer:ro
       - ${QM_PLUGINS:-../../..}/Agents:/var/www/app/plugins/Agents:ro
       - ${QM_PLUGINS:-../../..}/Foreman:/var/www/app/plugins/Foreman:ro
+      - ${QM_PLUGINS:-../../..}/ModMenu:/var/www/app/plugins/ModMenu:ro
 
 volumes:
   data:

@@ -48,7 +48,7 @@ final class Plugin extends Base
             'route' => ['QuartermasterController', 'index', 'plugin' => 'Quartermaster'], 'can' => static fn (array $user): bool => true,
         ]]);
         // Beige Code asks which of its add-ons this Kanboard can serve.
-        $this->hook->on('beige:addons', static fn (): array => [['id' => 'skills', 'api' => 1, 'scope' => 'user']]);
+        $this->hook->on('beige:addons', static fn (): array => [['id' => 'skills', 'api' => 1, 'scope' => 'account']]);
     }
 
     public function onStartup()

@@ -342,4 +342,10 @@ final class PeopleTest extends QuartermasterTestCase
             $this->denied(fn () => $this->qm->people->unassign($a['id']));
         }
     }
+
+    public function testBeigeCodeIsToldThatThisAccountCanUseSkills(): void
+    {
+        // The form ModMenu's getMyAddons accepts: scope is account or project.
+        $this->assertSame([['id' => 'skills', 'api' => 1, 'scope' => 'account']], $this->container['hook']->getListeners('beige:addons')[0]());
+    }
 }
