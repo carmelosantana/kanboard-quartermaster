@@ -1,0 +1,27 @@
+# A throwaway Kanboard with Quartermaster, made-up data only. Never point it at real data.
+#   docker compose -f Test/e2e/docker-compose.yml up -d     http://127.0.0.1:18431 (admin/admin)
+#   docker compose -f Test/e2e/docker-compose.yml down -v   when done
+# QM_PLUGINS is a folder with released copies of Harbor, McpServer, Agents and Foreman.
+name: kb-e2e-quartermaster
+
+services:
+  board:
+    image: kanboard/kanboard:v1.2.58@sha256:51a912ecd3b6df0cca2cfb521edb2cb92462c59fff427a4938465178b1f54d19
+    container_name: kb-e2e-quartermaster
+    entrypoint: ["/bin/bash", "/usr/local/bin/entrypoint-dev.sh"]
+    ports: ["127.0.0.1:18431:80"]
+    tmpfs: ["/var/www/app/plugins:mode=0777"]
+    volumes:
+      - ../../../testing/entrypoint-dev.sh:/usr/local/bin/entrypoint-dev.sh:ro
+      - ./config.php:/var/www/app/config.php:ro
+      - data:/var/www/app/data
+      - fixture:/fixture
+      - ../..:/var/www/app/plugins/Quartermaster:ro
+      - ${QM_PLUGINS:-../../..}/Harbor:/var/www/app/plugins/Harbor:ro
+      - ${QM_PLUGINS:-../../..}/McpServer:/var/www/app/plugins/McpServer:ro
+      - ${QM_PLUGINS:-../../..}/Agents:/var/www/app/plugins/Agents:ro
+      - ${QM_PLUGINS:-../../..}/Foreman:/var/www/app/plugins/Foreman:ro
+
+volumes:
+  data:
+  fixture:

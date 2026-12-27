@@ -1,0 +1,79 @@
+// What the client remembers: who it is (config.json) and what it installed (lock.json).
+import {existsSync, mkdirSync, openSync, readFileSync, closeSync, writeSync, statSync, readdirSync} from 'node:fs';
+import {join} from 'node:path';
+import {readJson, remove, sha, writeFile} from './files.mjs';
+
+export class State {
+  constructor(env) {
+    this.env = env;
+    this.configFile = join(env.config, 'config.json');
+    this.lockFile = join(env.data, 'lock.json');
+    this.journalFile = join(env.data, 'journal.json');
+    this.blobs = join(env.data, 'blobs');
+  }
+
+  config() { return readJson(this.configFile, {}); }
+  saveConfig(config) { writeFile(this.configFile, JSON.stringify(config, null, 2) + '\n'); }
+
+  lock() {
+    const lock = readJson(this.lockFile, null) ?? {format: 1, set: {number: 0, hash: ''}, packages: {}};
+    if (lock.format !== 1) throw new Error('A newer version of this client wrote the lock file. Update the client.');
+    return lock;
+  }
+  saveLock(lock) { writeFile(this.lockFile, JSON.stringify(lock, null, 1) + '\n'); }
+
+  journal() { return readJson(this.journalFile, null); }
+  saveJournal(journal) { journal === null ? remove(this.journalFile) : writeFile(this.journalFile, JSON.stringify(journal)); }
+
+  // Contents, by hash
+
+  has(hash) { return existsSync(join(this.blobs, hash)); }
+  put(hash, bytes) {
+    if (sha(bytes) !== hash) throw new Error('A file arrived with other contents than Kanboard announced. Nothing was installed from it.');
+    writeFile(join(this.blobs, hash), bytes);
+  }
+  get(hash) {
+    const bytes = readFileSync(join(this.blobs, hash));
+    if (sha(bytes) !== hash) { remove(join(this.blobs, hash)); throw new Error('A stored file was damaged on this computer. It is fetched again on the next run.'); }
+    return bytes;
+  }
+  sweep(keep) {
+    if (!existsSync(this.blobs)) return;
+    for (const name of readdirSync(this.blobs)) if (!keep.has(name)) remove(join(this.blobs, name));
+  }
+
+  /** One run at a time. A lock whose process is gone, or that is two hours old, is nobody's. */
+  async alone(work, {wait = 0} = {}) {
+    const file = join(this.env.data, 'run.lock');
+    mkdirSync(this.env.data, {recursive: true, mode: 0o700});
+    const until = Date.now() + wait;
+    for (;;) {
+      try {
+        const handle = openSync(file, 'wx', 0o600);
+        writeSync(handle, String(process.pid));
+        closeSync(handle);
+        break;
+      } catch (e) {
+        if (e.code !== 'EEXIST') throw e;
+        if (stale(file)) { remove(file); continue; }
+        if (Date.now() >= until) throw new Busy();
+        await new Promise(go => setTimeout(go, 200));
+      }
+    }
+    try { return await work(); } finally { remove(file); }
+  }
+}
+
+export class Busy extends Error {
+  constructor() { super('Another run of Quartermaster is at work on this computer. Try again in a moment.'); }
+}
+
+function stale(file) {
+  try {
+    const pid = Number(readFileSync(file, 'utf8'));
+    if (Date.now() - statSync(file).mtimeMs > 7200000) return true;
+    if (!pid) return Date.now() - statSync(file).mtimeMs > 5000;
+    if (pid === process.pid) return false;
+    try { process.kill(pid, 0); return false; } catch (e) { return e.code === 'ESRCH'; }
+  } catch { return true; }
+}

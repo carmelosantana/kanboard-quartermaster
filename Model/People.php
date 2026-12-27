@@ -197,10 +197,12 @@ final class People
         }
         $offered = $out[0] ?? null;
         $brief = static fn (?array $v): ?array => $v === null ? null : ['version' => (int) $v['number'], 'tree' => $v['tree']];
+        // Whom the files are from, so that a computer with the same repository can compare them with it.
+        $from = static fn (?array $v): array => $v === null ? [] : ['owner' => $v['owner'], 'source' => $v['source'], 'commit' => $v['commit_id']];
         return [
             'package_id' => $id, 'name' => $a['name'], 'project_id' => $project, 'project' => $projectName, 'required' => (bool) $a['required'], 'agents' => json_decode($a['agents'], true) + ['only' => [], 'not' => []],
             'offered' => $brief($offered), 'decision' => $offered === null ? '' : ($install !== null && $install['tree'] === $offered['tree'] ? 'yes' : (($said['no'][$offered['tree']] ?? false) ? 'no' : '')),
-            'install' => $brief($install), 'recalled' => $recalled,
+            'install' => $install === null ? null : $brief($install) + $from($install), 'recalled' => $recalled,
         ];
     }
 

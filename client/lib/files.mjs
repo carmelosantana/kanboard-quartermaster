@@ -1,0 +1,102 @@
+// Folders of files: reading, hashing, writing. A tree is a Map from path to {bytes, x}. The hash is the board's own:
+// one line "path NUL mode NUL size NUL sha256 LF" for each file, sorted by the bytes of the path.
+import {createHash, randomBytes} from 'node:crypto';
+import {existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, writeFileSync, chmodSync, openSync, fsyncSync, closeSync, lstatSync} from 'node:fs';
+import {dirname, join} from 'node:path';
+
+export const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+const byBytes = (a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b));
+
+/** @param list [[path, executable, size, sha256]] */
+export function listHash(list) {
+  const h = createHash('sha256');
+  for (const [path, x, size, hash] of [...list].sort((a, b) => byBytes(a[0], b[0]))) h.update(`${path}\0${x ? 'x' : '-'}\0${size}\0${hash}\n`);
+  return h.digest('hex');
+}
+
+export const listOf = files => [...files].map(([path, f]) => [path, Boolean(f.x), f.bytes.length, sha(f.bytes)]).sort((a, b) => byBytes(a[0], b[0]));
+export const treeHash = files => listHash(listOf(files));
+
+/** Files that programs leave behind. They are never part of a package and never count as an edit. */
+const LITTER = /(?:^|\/)(?:\.DS_Store|Thumbs\.db|desktop\.ini|__pycache__|\.orphaned_at|\.in_use|\.marketplace-managed|\.git|node_modules)(?:\/|$)|\.py[co]$|~$|\.sw[op]$/;
+export const isLitter = path => LITTER.test(path);
+
+/** The paths a board may name. Anything that could leave the folder, or be two files on one disk and one on another, is refused. */
+export function checkPaths(paths) {
+  const seen = new Set();
+  for (const path of paths) {
+    const bad = typeof path !== 'string' || path === '' || path.length > 260 || /[\\:*?"<>|\x00-\x1f\x7f]/.test(path) || path.startsWith('/') || path.split('/').some(p => p === '' || p === '.' || p === '..' || /[. ]$/.test(p));
+    if (bad) throw new Error('Kanboard named a path this computer does not write: ' + JSON.stringify(path));
+    const folded = path.normalize('NFC').toLowerCase();
+    if (seen.has(folded)) throw new Error('Kanboard named two paths that differ only by their letters\' case: ' + path);
+    seen.add(folded);
+  }
+  for (const path of seen) for (let at = path.lastIndexOf('/'); at > 0; at = path.lastIndexOf('/', at - 1)) if (seen.has(path.slice(0, at))) throw new Error('Kanboard named a file and a folder alike: ' + path);
+}
+
+/** Everything in a folder, or null when there is none. A link is kept as what it is, so it never equals a file. */
+export function readTree(folder) {
+  if (!existsSync(folder)) return null;
+  const files = new Map();
+  const walk = prefix => {
+    for (const entry of readdirSync(join(folder, prefix), {withFileTypes: true})) {
+      const path = prefix ? prefix + '/' + entry.name : entry.name;
+      if (isLitter(path)) continue;
+      if (entry.isDirectory()) walk(path);
+      else if (entry.isSymbolicLink()) files.set(path, {bytes: Buffer.from('link to ' + readlinkSync(join(folder, path))), x: false, link: true});
+      else if (entry.isFile()) files.set(path, {bytes: readFileSync(join(folder, path)), x: executable(join(folder, path))});
+    }
+  };
+  walk('');
+  return files;
+}
+
+const executable = path => process.platform !== 'win32' && (lstatSync(path).mode & 0o100) !== 0;
+
+export function writeTree(folder, files) {
+  mkdirSync(folder, {recursive: true});
+  const made = new Set();
+  for (const [path, f] of files) {
+    const to = join(folder, path);
+    const parent = dirname(to);
+    if (!made.has(parent)) { mkdirSync(parent, {recursive: true}); made.add(parent); }
+    writeFileSync(to, f.bytes);
+    chmodSync(to, f.x ? 0o755 : 0o644);
+  }
+}
+
+/** Writes beside the file and puts it in place in one step, so a crash leaves the old file or the new one. */
+export function writeFile(file, text, mode = 0o600) {
+  mkdirSync(dirname(file), {recursive: true, mode: 0o700});
+  const temporary = `${file}.${process.pid}.${randomBytes(4).toString('hex')}`;
+  const handle = openSync(temporary, 'w', mode);
+  try { writeFileSync(handle, text); fsyncSync(handle); } finally { closeSync(handle); }
+  try { rename(temporary, file); } catch (e) { rmSync(temporary, {force: true}); throw e; }
+}
+
+/** On Windows a file someone reads cannot be moved for a moment. */
+export function rename(from, to) {
+  for (let i = 0; ; i++) {
+    try { return renameSync(from, to); } catch (e) {
+      if (i >= 8 || !['EPERM', 'EACCES', 'EBUSY'].includes(e.code) || process.platform !== 'win32') throw e;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25 * 2 ** i);
+    }
+  }
+}
+
+export const remove = path => rmSync(path, {recursive: true, force: true, maxRetries: 3});
+export function readJson(file, fallback = null) {
+  let text;
+  try { text = readFileSync(file, 'utf8'); } catch (e) { if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return fallback; throw e; }
+  try { return JSON.parse(text); } catch { throw new Error(`${file} is not readable as JSON. Repair it or move it away.`); }
+}
+/** For files that belong to others: whatever is wrong with them is not ours to complain about. */
+export function peekJson(file, fallback = {}) {
+  try { return readJson(file, fallback) ?? fallback; } catch { return fallback; }
+}
+
+/** Which files of two lists differ. */
+export function differences(was, now) {
+  const a = new Map(was.map(f => [f[0], f])), b = new Map(now.map(f => [f[0], f]));
+  return [...new Set([...a.keys(), ...b.keys()])].filter(p => { const x = a.get(p), y = b.get(p); return !x || !y || x[3] !== y[3] || (process.platform !== 'win32' && Boolean(x[1]) !== Boolean(y[1])); }).sort(byBytes);
+}

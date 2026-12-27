@@ -1,0 +1,551 @@
+// The client itself: asks the board what this person's computers should have, and brings this one in step.
+//
+//  - It owns only what its lock file names. Anything else that is in the way is left alone and reported.
+//  - A copy that someone edited is kept, and the whole package stands still on this computer until they decide.
+//  - Folders are written beside their place and swapped in. A journal names every swap first, so a run that was killed
+//    is finished by the next one.
+import {existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, rmdirSync, symlinkSync} from 'node:fs';
+import {arch, hostname, release} from 'node:os';
+import {basename, dirname, join} from 'node:path';
+import {Away, Board, Refused, address} from './board.mjs';
+import {CONVERTER, back, market} from './convert.mjs';
+import {NEXT, TITLES, copyOf, detect, lacking, places} from './agents.mjs';
+import {Env, real} from './env.mjs';
+import {checkPaths, differences, isLitter, listHash, listOf, readTree, remove, rename, sha, writeFile, writeTree} from './files.mjs';
+import {State} from './state.mjs';
+import {treeAt} from './git.mjs';
+import {excludes} from './checkouts.mjs';
+import {oldInstaller} from './old.mjs';
+
+export const VERSION = '0.1.0';
+const STAGE = '.quartermaster-stage';
+const keyOf = e => `${e.package_id}:${e.project_id}`;
+const clean = files => new Map([...files].filter(([p]) => !isLitter(p)));
+
+export class Client {
+  constructor({env = new Env(), say = () => {}} = {}) {
+    this.env = env;
+    this.say = say;
+    this.state = new State(env);
+    this.folders = {market: join(env.data, 'market'), calm: join(env.data, 'calm'), scoped: join(env.data, 'scoped'), stage: join(env.data, 'stage'), kept: join(env.data, 'kept')};
+  }
+
+  // Signing in
+
+  enrolled() { const c = this.state.config(); return Boolean(c.token && c.url); }
+
+  /** With a one-time code from "My devices". */
+  async enrol({url, code, name = hostname()}) {
+    this.#free(url);
+    const board = new Board({url});
+    const got = await board.ask('enrol', {body: {code, name: String(name).slice(0, 80), client: VERSION, platform: this.platform()}});
+    return this.connect({url, token: got.token, user: got.user, device: name, device_id: got.device_id});
+  }
+
+  /** With a token that Kanboard already gave, as Beige Code does it. */
+  connect({url, token, user = '', device = hostname(), device_id = 0}) {
+    this.#free(url, user);
+    this.state.saveConfig({...this.state.config(), url: address(url), token, user, device, device_id});
+    return {url: address(url), user, device};
+  }
+
+  #free(url, user) {
+    const c = this.state.config();
+    if (c.token && (c.url !== address(url) || (user && c.user && c.user !== user))) throw new Error(`This computer already belongs to ${c.user} on ${c.url}. Run "quartermaster leave" there first.`);
+  }
+
+  /** Forgets the board. What is installed stays unless clear is set. */
+  async leave({clear = false} = {}) {
+    return this.state.alone(async () => {
+      await this.#recover();
+      const lock = this.state.lock();
+      const kept = [];
+      if (clear) {
+        const ctx = this.#context(lock);
+        for (const key of Object.keys(lock.packages)) (await this.#drop(ctx, lock, key)) || kept.push(lock.packages[key].name);
+        await this.#shelf(lock);
+      }
+      const {token, url, user, device, device_id, ...rest} = this.state.config();
+      this.state.saveConfig(rest);
+      if (Object.keys(lock.packages).length === 0) lock.set = {number: 0, hash: ''}; else lock.set = {...lock.set, number: 0, hash: ''};
+      this.state.saveLock(lock);
+      return {left: url ?? '', kept};
+    });
+  }
+
+  /** Says where the checkouts of a project lie on this computer. Its packages go there on the next run. */
+  link(project, folder, on = true) {
+    const config = this.state.config(), path = this.env.short(this.env.expand(folder)), all = config.checkouts ?? {};
+    const list = (all[project] ?? []).filter(p => p !== path);
+    this.state.saveConfig({...config, checkouts: {...all, [project]: on ? [...list, path] : list}});
+    return on ? [...list, path] : list;
+  }
+
+  platform() { return `${this.env.platform} ${release().split('.')[0]} ${arch()}`; }
+
+  #context(lock) {
+    const config = this.state.config();
+    return {env: this.env, config, folders: this.folders, agents: detect(this.env, config), lock};
+  }
+
+  // The run
+
+  /**
+   * @returns {Promise<object>} {packages, warnings, changed, away, number, traffic}
+   */
+  async sync({acceptOlder = false, wait = 0, only = null, restore = null, undo = null, resume = null} = {}) {
+    return this.state.alone(async () => {
+      const config = this.state.config();
+      if (!config.token) throw new Error('This computer is not enrolled yet. Make a code under "My devices" on your Kanboard and run: quartermaster enrol <address> <code>');
+      await this.#recover();
+      const lock = this.state.lock();
+      const board = new Board(config);
+      const changed = [];
+      let away = '';
+      try {
+        await this.#ask(board, lock, acceptOlder);
+      } catch (e) {
+        if (!(e instanceof Away)) throw e;
+        away = e.message;
+      }
+      const ctx = this.#context(lock);
+      const failed = new Map();
+      if (!away) try { await this.#fetch(board, lock, failed); } catch (e) { if (!(e instanceof Away)) throw e; away = e.message; }
+      this.#tell(lock, {undo, resume, restore});
+      const entries = lock.set.entries ?? [];
+      const wanted = new Map(entries.filter(e => e.install).map(e => [keyOf(e), e]));
+
+      // Folders first, all of them, then the marketplace that names them, then the agents' own commands.
+      const work = [];
+      for (const [key, e] of wanted) {
+        try {
+          const done = failed.has(key) ? null : await this.#folders(ctx, lock, key, e, restore);
+          if (done) work.push(done);
+          if (done?.changed) changed.push({name: e.name, version: this.#target(lock, key, e).version});
+        } catch (error) { if (error instanceof Crash) throw error; failed.set(key, error.message); }
+      }
+      if (!away) for (const key of Object.keys(lock.packages)) if (!wanted.has(key)) {
+        const name = lock.packages[key].name;
+        try { if (await this.#drop(ctx, lock, key)) changed.push({name, version: 0}); } catch (error) { failed.set(key, error.message); }
+      }
+      await this.#shelf(lock);
+      excludes(lock, config, this.env);
+      await this.#tools(ctx, lock, work, failed);
+      this.state.saveLock(lock);
+
+      const report = this.#report(ctx, lock, failed);
+      if (!away) away = await this.#send(board, lock, report);
+      this.#sweep(lock);
+      this.state.saveLock(lock);
+      return {...report, changed, away, traffic: board.traffic, waiting: this.waiting(lock)};
+    }, {wait});
+  }
+
+  /** The small question, and the whole answer when something is new. */
+  async #ask(board, lock, acceptOlder) {
+    const last = lock.set;
+    const small = await board.ask('check', {query: {n: last.number, h: last.hash.slice(0, 16)}});
+    if (small.same && last.entries) return;
+    const set = await board.ask('set');
+    if (set.complete !== true || !Array.isArray(set.entries) || set.entries.length !== set.count || !Number.isInteger(set.number)) throw new Away('Kanboard sent only a part of the list. Nothing was changed.');
+    if (!acceptOlder && last.entries && (set.number < last.number || (set.number === last.number && set.hash !== last.hash)))
+      throw new Error(`Kanboard went back in time: it is at list ${set.number}, and this computer already saw ${last.number}. A backup may have been restored. Nothing was changed. If that is right, run: quartermaster sync --accept-older`);
+    lock.set = {number: set.number, hash: set.hash, entries: set.entries, trees: set.trees ?? {}, at: new Date().toISOString(), waiting_url: set.waiting_url ?? '', every: set.every ?? 900};
+  }
+
+  /** Brings every missing content here. A package with a wrong list or a wrong byte fails alone. */
+  async #fetch(board, lock, failed) {
+    const need = new Map();
+    for (const e of lock.set.entries ?? []) {
+      if (!e.install) continue;
+      const list = lock.set.trees[e.install.tree];
+      try {
+        if (!Array.isArray(list) || listHash(list) !== e.install.tree) throw new Error('The list of files does not match the version Kanboard named. Nothing was installed from it.');
+        checkPaths(list.map(f => f[0]));
+        const git = await this.#git(e, lock.set.trees[e.install.tree]);
+        if (git) throw new Error(git);
+      } catch (error) { failed.set(keyOf(e), error.message); continue; }
+      for (const f of list) if (!this.state.has(f[3])) (need.get(f[3]) ?? need.set(f[3], []).get(f[3])).push(keyOf(e));
+    }
+    const left = [...need.keys()];
+    while (left.length) {
+      const {files} = await board.ask('files', {body: {hashes: left.slice(0, 500)}});
+      const got = Object.keys(files ?? {}).filter(h => need.has(h) && left.includes(h));
+      if (!got.length) throw new Away('Kanboard did not send the files it named.');
+      for (const hash of got) {
+        try { this.state.put(hash, Buffer.from(String(files[hash]), 'base64')); } catch (error) { for (const key of need.get(hash)) failed.set(key, error.message); }
+        left.splice(left.indexOf(hash), 1);
+      }
+    }
+  }
+
+  /** A package that Git owns is compared with Git itself where this computer has that commit, so the board alone cannot slip something in. */
+  async #git(e, list) {
+    if (e.install.owner !== 'git' || !e.install.commit) return '';
+    const seen = await treeAt(this.env, this.state.config(), e.install.source, e.install.commit);
+    return seen === null || seen === e.install.tree ? '' : `The files Kanboard sent are not the ones Git has at ${e.install.commit.slice(0, 10)}. Nothing was installed from it.`;
+  }
+
+  #tell(lock, {undo, resume, restore}) {
+    const find = name => Object.entries(lock.packages).filter(([, p]) => p.name === name);
+    for (const name of [undo, resume, restore]) if (name && !find(name).length) throw new Error(`"${name}" is not installed here.`);
+    if (undo) for (const [, p] of find(undo)) {
+      if (!p.previous) throw new Error(`There is no earlier version of "${undo}" on this computer.`);
+      p.hold = {not: p.tree, use: p.previous};
+    }
+    if (resume) for (const [, p] of find(resume)) delete p.hold;
+  }
+
+  /** The version this computer should have: the board's, unless its person went back to the one before. */
+  #target(lock, key, e) {
+    const have = lock.packages[key];
+    if (have?.hold && have.hold.not === e.install.tree) return {...have.hold.use, held: true};
+    return {version: e.install.version, tree: e.install.tree, list: lock.set.trees[e.install.tree]};
+  }
+
+  #package(e, target) {
+    return {key: keyOf(e), name: e.name, project: e.project_id, projectName: e.project, agents: e.agents, tree: target.tree, version: target.version, files: new Map(target.list.map(([path, x, , hash]) => [path, {bytes: this.state.get(hash), x: Boolean(x)}]))};
+  }
+
+  /**
+   * What became of the copies the lock file names.
+   * @returns {{edited: object[], gone: string[]}}
+   */
+  inspect(record) {
+    const edited = [], gone = [];
+    for (const [id, place] of Object.entries(record.places)) {
+      for (const [dir, unit] of Object.entries(place.units ?? {})) {
+        if (unit.link) { if (linkTo(dir) !== unit.link) (exists(dir) ? edited.push({id, dir, files: ['']}) : gone.push(id)); continue; }
+        const now = existsSync(dir) ? readTree(dir) : null;
+        if (now === null) gone.push(id);
+        else { const files = differences(unit.files, listOf(now)); if (files.length) edited.push({id, dir, files}); }
+      }
+      const copy = place.copy && existsSync(place.copy.dir) ? differences(place.copy.files, listOf(readTree(place.copy.dir))) : [];
+      if (copy.length) edited.push({id, dir: place.copy.dir, files: copy});
+    }
+    return {edited, gone: [...new Set(gone)]};
+  }
+
+  /** Writes the folders of one package. Answers null when nothing may be touched. */
+  async #folders(ctx, lock, key, e, restore) {
+    const have = lock.packages[key];
+    const target = this.#target(lock, key, e);
+    const pkg = this.#package(e, target);
+    const all = places(ctx, pkg);
+    const seen = have ? this.inspect(have) : {edited: [], gone: []};
+    const force = restore === e.name;
+    if (have) {
+      have.edited = seen.edited.map(({id, dir, files}) => ({id, dir, files}));
+      if (force && seen.edited.length) this.#keep(have, seen.edited);
+      if (!force && seen.edited.length) { have.conflict = target.tree !== have.tree ? {version: target.version, tree: target.tree} : null; this.state.saveLock(lock); return null; }
+      delete have.conflict;
+      if (force) have.edited = [];
+    }
+    const next = {id: e.package_id, project: e.project_id, projectName: e.project, name: e.name, version: target.version, tree: target.tree, list: target.list, places: {}, edited: [],
+      previous: have ? (have.tree === target.tree ? have.previous : target.held ? null : {version: have.version, tree: have.tree, list: have.list}) : null, ...(have?.hold ? {hold: have.hold} : {}), at: have?.at ?? ''};
+    if (have?.hold && !target.held) delete next.hold;
+
+    const steps = [];
+    const stage = this.#stages();
+    for (const place of all) {
+      const old = have?.places[place.id];
+      const row = next.places[place.id] = {agent: place.agent, home: place.home, shown: place.shown, parts: place.parts, ...(place.by ? {by: place.by} : {}), ...(place.cannot ? {cannot: place.cannot} : {}), ...(place.trust ? {trust: place.trust} : {}), units: {}};
+      // Whoever removed a copy by hand does not want it back. The client's own folder is no one's choice.
+      const removed = !force && old && place.id !== 'root' && (old.removed || seen.gone.includes(place.id));
+      if (removed) { row.removed = true; continue; }
+      for (const unit of place.units ?? []) {
+        const files = unit.link ? null : clean(unit.files);
+        const was = old?.units?.[unit.dir];
+        const record = unit.link ? {link: unit.link} : {files: listOf(files)};
+        const here = exists(unit.dir);
+        if (!was && here) { (row.blocked ??= []).push(unit.dir); continue; } // someone else's
+        row.units[unit.dir] = record;
+        const same = was && here && (unit.link ? was.link === unit.link && linkTo(unit.dir) === unit.link : !was.link && listHash(was.files) === listHash(record.files));
+        if (!same) steps.push({dir: unit.dir, staged: stage(unit.dir), old: stage(unit.dir), files, link: unit.link ?? null});
+      }
+      if (place.tool) { row.tool = true; if (old?.tool && old.copy) row.copy = old.copy; if (old?.ours) row.ours = true; }
+      if (force) delete row.copy;
+    }
+    // Folders the package no longer has.
+    const kept = new Set(Object.values(next.places).flatMap(p => Object.keys(p.units)));
+    for (const [id, place] of Object.entries(have?.places ?? {})) for (const dir of Object.keys(place.units ?? {}))
+      if (!kept.has(dir) && !seen.gone.includes(id) && exists(dir)) steps.push({dir, staged: null, old: stage(dir)});
+    // Agents that no longer get it, or get it another way.
+    const leaving = Object.entries(have?.places ?? {}).filter(([id, p]) => p.tool && p.ours && !next.places[id]?.tool).map(([id]) => id);
+
+    const moved = have?.tree !== next.tree || steps.length > 0;
+    if (moved) next.at = new Date().toISOString();
+    if (steps.length) this.#swap(lock, key, next, steps); else { lock.packages[key] = next; this.state.saveLock(lock); }
+    return {key, pkg, all, changed: moved, leaving, before: have};
+  }
+
+  /** Names for folders on the same disk as their target, but outside every folder an agent searches. */
+  #stages() {
+    let n = 0;
+    return dir => {
+      const up = dirname(dir);
+      const parent = dir.startsWith(this.env.data) ? this.env.data : existsSync(up) ? dirname(real(up)) : real(existing(up));
+      return join(parent, STAGE, `${process.pid}-${++n}`);
+    };
+  }
+
+  #swap(lock, key, next, steps) {
+    const roots = [...new Set(steps.flatMap(s => [s.staged, s.old]).filter(Boolean).map(dirname))];
+    this.state.saveJournal({phase: 'stage', roots});
+    for (const s of steps) {
+      if (!s.staged) continue;
+      mkdirSync(dirname(s.staged), {recursive: true});
+      if (s.link) link(s.link, s.staged); else writeTree(s.staged, s.files);
+      this.#crash('staging');
+    }
+    this.state.saveJournal({phase: 'swap', roots, key, next, steps: steps.map(({dir, staged, old}) => ({dir, staged, old}))});
+    this.#crash('journal');
+    this.#finish(this.state.journal(), lock);
+  }
+
+  /** Does the swaps a journal names, from wherever they stopped. */
+  #finish(journal, lock) {
+    for (const s of journal.steps) {
+      if (s.staged && !exists(s.staged)) continue; // done before
+      if (exists(s.dir)) { mkdirSync(dirname(s.old), {recursive: true}); if (exists(s.old)) remove(s.old); rename(s.dir, s.old); }
+      this.#crash('between');
+      if (s.staged) { mkdirSync(dirname(s.dir), {recursive: true}); rename(s.staged, s.dir); }
+      this.#crash('swapped');
+    }
+    if (journal.next === null) delete lock.packages[journal.key]; else lock.packages[journal.key] = journal.next;
+    this.state.saveLock(lock);
+    this.#crash('locked');
+    for (const root of journal.roots) remove(root);
+    this.state.saveJournal(null);
+  }
+
+  async #recover() {
+    const journal = this.state.journal();
+    if (!journal) return;
+    if (journal.phase === 'swap') { this.say('The last run was cut short. Finishing it.'); this.#finish(journal, this.state.lock()); return; }
+    for (const root of journal.roots) remove(root);
+    this.state.saveJournal(null);
+  }
+
+  /** Only for tests: stops as if the power went. */
+  #crash(point) {
+    const want = this.env.testing ? this.env.env.QM_CRASH_AT : undefined;
+    if (!want) return;
+    const [name, times = '1'] = want.split(':');
+    if (name !== point) return;
+    this.crashes = (this.crashes ?? 0) + 1;
+    if (this.crashes < Number(times)) return;
+    if (this.env.env.QM_CRASH_HARD) process.kill(process.pid, 'SIGKILL');
+    throw new Crash(point);
+  }
+
+  /** The marketplace folder names the packages that are there now. */
+  async #shelf(lock) {
+    const list = Object.values(lock.packages).filter(p => !p.project).map(p => ({name: p.name}));
+    const file = join(this.folders.market, '.claude-plugin', 'marketplace.json');
+    const text = market(list);
+    if (readText(file) !== text) writeFile(file, text, 0o644);
+  }
+
+  /** Lets the agents that have a plugin command make their copies, and reads each back. */
+  async #tools(ctx, lock, work, failed) {
+    const lines = new Map();
+    for (const {key, pkg, all, leaving, before} of work) {
+      const record = lock.packages[key];
+      for (const id of leaving) {
+        const old = places({...ctx, agents: detect(this.env, {})}, {...pkg, agents: {}}).find(p => p.id === id);
+        if (old?.tool) queue(lines, old.tool.line, () => old.tool.remove());
+      }
+      for (const place of all) {
+        const row = record.places[place.id];
+        if (!place.tool || row.removed) continue;
+        queue(lines, place.tool.line, async () => {
+          try { await this.#tool(place, row, record, before?.places[place.id]); } catch (error) { row.failed = error.message; }
+          this.state.saveLock(lock);
+          this.#crash('tool');
+        });
+      }
+    }
+    await Promise.all([...lines.values()].map(async jobs => { for (const job of jobs) await job(); }));
+    for (const {key} of work) {
+      const bad = Object.values(lock.packages[key]?.places ?? {}).find(p => p.failed);
+      if (bad) failed.set(key, bad.failed);
+    }
+  }
+
+  async #tool(place, row, record, old) {
+    delete row.failed;
+    const other = place.tool.other();
+    if (other) { row.blocked = [other]; delete row.ours; return; }
+    const at = place.tool.find();
+    if (at === null && old?.ours && old.tree) { row.removed = true; return; } // taken out with the agent's own command
+    const folder = place.tool.folder;
+    if (!old?.ours && folder && exists(folder)) { row.blocked = [folder]; return; } // someone else's
+    const root = Object.keys(record.places.root.units)[0];
+    const given = readTree(place.agent === 'grok' && existsSync(join(this.folders.calm, record.name)) ? join(this.folders.calm, record.name) : root);
+    if (old?.ours && old.tree === record.tree && old.converter === CONVERTER && at !== null && (place.tool.shared ? place.tool.fresh() : row.copy)) {
+      Object.assign(row, {ours: true, tree: old.tree, converter: old.converter});
+      return;
+    }
+    row.ours = true;
+    await place.tool.install();
+    const made = place.tool.find();
+    if (made === null) throw new Error(`${TITLES[place.agent]} says it installed ${record.name}, but its copy is not there.`);
+    if (place.tool.shared) { if (!place.tool.fresh()) throw new Error(`${TITLES[place.agent]} still has the version before.`); } else {
+      const copy = readTree(made);
+      const lacks = lacking(place, given, copy);
+      if (lacks.length) throw new Error(`${TITLES[place.agent]} has other files than it was given: ${lacks.slice(0, 3).join(', ')}`);
+      row.copy = {dir: made, files: listOf(copy)};
+    }
+    Object.assign(row, {tree: record.tree, converter: CONVERTER});
+  }
+
+  /** Takes a package off this computer. Answers false when an edited copy stays. */
+  async #drop(ctx, lock, key) {
+    const record = lock.packages[key];
+    const {edited, gone} = this.inspect(record);
+    record.edited = edited;
+    if (edited.length) { record.leaving = true; this.state.saveLock(lock); return false; }
+    // The agents let go of it first, while the folder they read it from is still there.
+    const pkg = {key, name: record.name, project: record.project, projectName: record.projectName, agents: {}, tree: record.tree, version: record.version, files: new Map(record.list.map(([path, x, , hash]) => [path, {bytes: this.#maybe(hash), x: Boolean(x)}]))};
+    for (const place of places({...ctx, agents: detect(this.env, {})}, pkg)) if (place.tool && record.places[place.id]?.ours && !record.places[place.id].removed) {
+      await place.tool.remove();
+    }
+    const stage = this.#stages();
+    const steps = Object.entries(record.places).filter(([id]) => !gone.includes(id) || id === 'root').flatMap(([, p]) => Object.keys(p.units ?? {})).filter(exists).map(dir => ({dir, staged: null, old: stage(dir)}));
+    if (steps.length) this.#swap(lock, key, null, steps); else delete lock.packages[key];
+    this.state.saveLock(lock);
+    for (const s of steps) try { rmdirSync(dirname(s.dir)); } catch { /* something else is in it */ }
+    return true;
+  }
+
+  #maybe(hash) { try { return this.state.get(hash); } catch { return Buffer.alloc(0); } }
+
+  /** A copy of what someone wrote, before anything replaces it. */
+  #keep(record, edited) {
+    const at = join(this.folders.kept, `${record.name}-${new Date().toISOString().replace(/[:.]/g, '-')}`);
+    edited.forEach((e, i) => { const files = readTree(e.dir); if (files) writeTree(join(at, `${i + 1}-${basename(e.dir)}`), files); });
+    this.say(`Your edited copy of ${record.name} is in ${this.env.short(at)}.`);
+    return at;
+  }
+
+  // Telling
+
+  /** Released versions that wait for this person's yes. The yes itself is given on Kanboard or in Beige Code. */
+  waiting(lock = this.state.lock()) {
+    const seen = new Set();
+    return {url: lock.set.waiting_url ?? '', packages: (lock.set.entries ?? []).filter(e => e.offered && e.decision === '' && !seen.has(e.package_id) && seen.add(e.package_id)).map(e => ({package_id: e.package_id, name: e.name, version: e.offered.version, project: e.project}))};
+  }
+
+  #report(ctx, lock, failed) {
+    const packages = [];
+    const entries = new Map((lock.set.entries ?? []).map(e => [keyOf(e), e]));
+    for (const [key, p] of Object.entries(lock.packages)) packages.push(this.#row(p, entries.get(key), failed.get(key)));
+    for (const [key, message] of failed) if (!lock.packages[key] && entries.has(key)) { const e = entries.get(key); packages.push({package_id: e.package_id, project_id: e.project_id, name: e.name, version: 0, tree: '', state: 'failed', note: message, places: []}); }
+    packages.sort((a, b) => a.name < b.name ? -1 : 1);
+    return {number: lock.set.number, client: VERSION, platform: this.platform(), agents: ctx.agents.map(a => ({agent: a.agent, home: this.env.short(a.home)})), warnings: this.warnings(ctx), packages};
+  }
+
+  #row(p, entry, failure) {
+    const rows = [];
+    for (const [id, place] of Object.entries(p.places)) {
+      if (id === 'root') continue;
+      const from = place.by ? p.places[place.by] : place;
+      const mine = (p.edited ?? []).filter(e => e.id === id || (e.id === 'root' && from?.tool && place.agent === 'claude')).flatMap(e => e.files);
+      const [state, note] = failure && place.failed ? ['failed', place.failed]
+        : place.cannot ? ['unsupported', place.cannot]
+        : place.removed ? ['edited', 'You removed it here, so it stays away. "quartermaster restore" brings it back.']
+        : place.blocked ? ['unsupported', `Left alone, because it is not from Quartermaster: ${place.blocked.map(b => this.env.short(b)).join(', ')}`]
+        : mine.length ? [p.conflict ? 'conflict' : 'edited', `Changed here: ${mine.slice(0, 5).join(', ')}${mine.length > 5 ? ` and ${mine.length - 5} more` : ''}`]
+        : place.parts?.length ? ['current', `Not for this agent: ${place.parts.join(', ')}`] : ['current', ''];
+      const lists = Object.values((from?.units && Object.keys(from.units).length ? from.units : null) ?? {});
+      const files = place.copy ? place.copy.files : lists.flatMap((u, i) => (u.files ?? []).map(f => [`${i}/${f[0]}`, ...f.slice(1)]));
+      const hash = files.length ? listHash(files) : from?.tool ? listHash(Object.values(p.places.root.units)[0].files) : '';
+      rows.push({agent: place.agent, folder: place.shown, state, hash, converter: CONVERTER, note: [note, place.by ? `Reads the copy in ${from?.shown}.` : '', place.trust ?? ''].filter(Boolean).join(' '), next: state === 'current' && Date.now() - Date.parse(p.at || 0) < 86400000 ? NEXT[place.agent] ?? 'Start a new session.' : ''});
+    }
+    const states = rows.map(r => r.state);
+    const edited = (p.edited?.length ?? 0) > 0 || rows.some(r => r.state === 'edited' && !/removed it/.test(r.note)) ;
+    const newer = p.conflict || (edited && entry?.install && entry.install.tree !== p.tree);
+    const state = failure && !edited ? 'failed' : edited ? (newer ? 'conflict' : 'edited') : p.hold ? 'behind' : states.length && states.every(s => s === 'unsupported') ? 'unsupported' : states.length && states.every(s => s === 'edited') ? 'edited' : 'current';
+    const note = failure ? failure : p.leaving ? 'You no longer have this package, but you changed this copy, so it stays.' : p.hold ? `Held at version ${p.version} on this computer.` : edited && newer ? 'You changed this copy, and there is a newer version. Send your changes back or restore it.' : edited ? 'You changed this copy. It is kept.' : '';
+    return {package_id: p.id, project_id: p.project, name: p.name, project: p.projectName, version: p.version, tree: p.tree, state, note, places: rows};
+  }
+
+  async #send(board, lock, report) {
+    const body = {...report, packages: report.packages.map(({name, version, project, ...p}) => p)};
+    const hash = sha(JSON.stringify(body));
+    if (lock.told?.hash === hash && Date.now() - Date.parse(lock.told.at) < 86400000) return '';
+    try { await board.ask('report', {body}); lock.told = {hash, at: new Date().toISOString()}; return ''; } catch (e) { if (e instanceof Away || e instanceof Refused) return `The report did not get through: ${e.message}`; throw e; }
+  }
+
+  warnings(ctx = this.#context(this.state.lock())) {
+    const out = [];
+    const old = oldInstaller(this.env);
+    if (old.timer) out.push('The old installer still runs every 15 minutes (skills-sync.timer) and writes into the same folders. Switch it off before you take skills over.');
+    for (const a of ctx.agents) for (const folder of a.linked ?? []) {
+      const plugins = join(folder, 'plugins');
+      if (real(plugins) !== real(join(a.home, 'config', 'plugins'))) out.push(`An Antigravity account of T3 Code has its own plugins folder and does not see these skills: ${this.env.short(folder)}`);
+    }
+    return out;
+  }
+
+  /** What is here, from the lock file and the disk. No network and no change. */
+  status() {
+    const lock = this.state.lock(), config = this.state.config(), ctx = this.#context(lock);
+    for (const p of Object.values(lock.packages)) p.edited = this.inspect(p).edited;
+    const report = this.#report(ctx, lock, new Map(Object.entries(lock.packages).flatMap(([k, p]) => { const bad = Object.values(p.places).find(x => x.failed); return bad ? [[k, bad.failed]] : []; })));
+    return {enrolled: Boolean(config.token), url: config.url ?? '', user: config.user ?? '', device: config.device ?? '', told_at: lock.told?.at ?? '', asked_at: lock.set.at ?? '', unfinished: this.state.journal() !== null, ...report, waiting: this.waiting(lock)};
+  }
+
+  /** The edits of one package on this computer, in the package's own words. */
+  edits(name) {
+    const lock = this.state.lock();
+    const found = Object.entries(lock.packages).filter(([, p]) => p.name === name);
+    if (!found.length) throw new Error(`"${name}" is not installed here.`);
+    const ctx = this.#context(lock), changes = new Map(), clash = [];
+    for (const [key, p] of found) {
+      const entry = {package_id: p.id, project_id: p.project, project: p.projectName, name: p.name, agents: {}};
+      const pkg = this.#package(entry, p);
+      const where = new Map();
+      for (const place of places(ctx, pkg)) {
+        for (const u of place.units ?? []) if (u.as) where.set(u.dir, {...u.as, given: u.files});
+        const copy = p.places[place.id]?.copy;
+        if (copy) where.set(copy.dir, {...place.as, agent: place.agent});
+      }
+      const root = Object.keys(p.places.root.units)[0];
+      for (const {dir, files} of this.inspect(p).edited) {
+        const as = where.get(dir), now = existsSync(dir) ? readTree(dir) : new Map();
+        if (!as) continue;
+        for (const path of files) {
+          if (as.agent === 'antigravity' && !path.startsWith('skills/')) continue; // files agy made up
+          const change = back(pkg.files, path, now.get(path) ?? null, as, as.given ?? where.get(root).given);
+          if (!change) continue;
+          const before = changes.get(change.path);
+          if (before !== undefined && (before === null ? change.f !== null : change.f === null || !before.bytes.equals(change.f.bytes))) clash.push(change.path);
+          changes.set(change.path, change.f);
+        }
+      }
+      if (changes.size) return {key, record: p, files: pkg.files, changes, clash};
+    }
+    return {key: found[0][0], record: found[0][1], files: new Map(), changes, clash};
+  }
+
+  #sweep(lock) {
+    const keep = new Set();
+    const add = list => { for (const f of list ?? []) keep.add(f[3]); };
+    for (const list of Object.values(lock.set.trees ?? {})) add(list);
+    for (const p of Object.values(lock.packages)) { add(p.list); add(p.previous?.list); add(p.hold?.use?.list); }
+    this.state.sweep(keep);
+  }
+}
+
+export class Crash extends Error { constructor(point) { super('Stopped on purpose at: ' + point); } }
+
+const queue = (lines, line, job) => (lines.get(line) ?? lines.set(line, []).get(line)).push(job);
+const exists = path => { try { lstatSync(path); return true; } catch { return false; } };
+const linkTo = path => { try { return lstatSync(path).isSymbolicLink() ? realLink(path) : null; } catch { return null; } };
+const realLink = path => { const to = readlinkSync(path); return to.startsWith('/') || /^[A-Za-z]:/.test(to) ? to : join(dirname(path), to); };
+const existing = path => { while (!existsSync(path) && dirname(path) !== path) path = dirname(path); return path; };
+/** On Windows a junction, which needs no administrator rights. */
+function link(to, at) { process.platform === 'win32' ? symlinkSync(to, at, 'junction') : symlinkSync(to, at); }
+const readText = file => { try { return readFileSync(file, 'utf8'); } catch { return null; } };
