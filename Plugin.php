@@ -25,6 +25,17 @@ final class Plugin extends Base
                 $this->api->getProcedureHandler()->withCallback($name, $work);
             }
         }
+        $this->hook->on('foreman:jobs', fn (): array => [[
+            'id' => 'quartermaster.sources',
+            'plugin' => 'Quartermaster',
+            'title' => t('Look for new commits of skills from GitHub'),
+            'interval' => 3600,
+            'budget' => 60,
+            'run' => function (int $deadline, string $trigger): array {
+                ['seen' => $seen, 'new' => $new, 'trouble' => $trouble] = $this->container['quartermaster']->sources->checkAll($deadline);
+                return ['status' => $seen > 0 && $trouble === $seen ? 'failed' : 'done', 'summary' => "$seen looked at, $new new, $trouble with trouble"];
+            },
+        ]]);
     }
 
     public function getPluginName() { return 'Quartermaster'; }

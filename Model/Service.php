@@ -173,6 +173,49 @@ final class Service
         return ['files' => $files, 'new_risks' => Risks::fresh($store->risks($new), $old === null ? [] : $store->risks($old))];
     }
 
+    /** The same comparison for files that are not stored. @return list<array> */
+    public function compareContents(array $old, array $new): array
+    {
+        $files = [];
+        foreach (array_unique([...array_map(strval(...), array_keys($old)), ...array_map(strval(...), array_keys($new))]) as $path) {
+            $was = $old[$path] ?? null;
+            $is = $new[$path] ?? null;
+            if ($was === $is) {
+                continue;
+            }
+            $short = strlen($was[0] ?? '') <= self::PATCH_MAX && strlen($is[0] ?? '') <= self::PATCH_MAX && Patch::isText($was[0] ?? '') && Patch::isText($is[0] ?? '');
+            $files[] = ['path' => $path, 'change' => $was === null ? 'added' : ($is === null ? 'gone' : 'changed'), 'size' => strlen($is[0] ?? ''), 'executable' => $is[1] ?? false, 'was_executable' => $was[1] ?? false, 'patch' => $short ? Patch::hunks($was[0] ?? '', $is[0] ?? '') : null];
+        }
+        usort($files, static fn (array $x, array $y): int => strcmp($x['path'], $y['path']));
+        return $files;
+    }
+
+    /** Makes a package from a .zip, sent as base64. */
+    public function createFromArchive(mixed $name, mixed $archive, mixed $project_id = 0, mixed $note = ''): array
+    {
+        return $this->create($name, $this->unpack($archive), $project_id, $note);
+    }
+
+    /** @return list<array> files in the form create() takes */
+    private function unpack(mixed $archive): array
+    {
+        $bytes = is_string($archive) ? base64_decode($archive, true) : false;
+        if ($bytes === false || $bytes === '' || strlen($bytes) > 20_000_000) {
+            throw new InvalidArgumentException('archive must be a zip file as base64, up to 20 MB.');
+        }
+        $file = (string) tempnam(sys_get_temp_dir(), 'qm');
+        try {
+            file_put_contents($file, $bytes);
+            $files = [];
+            foreach (Archive::zip($file) as $path => [$text, $executable]) {
+                $files[] = ['path' => (string) $path, 'content_base64' => base64_encode($text), 'executable' => $executable];
+            }
+            return $files;
+        } finally {
+            @unlink($file);
+        }
+    }
+
     /** Everything that happened to a package, newest first. */
     public function history(mixed $package_id, mixed $before = 0): array
     {
