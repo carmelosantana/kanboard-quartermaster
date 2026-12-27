@@ -4,6 +4,7 @@ namespace Kanboard\Plugin\Quartermaster;
 
 use Kanboard\Core\Plugin\Base;
 use Kanboard\Plugin\Quartermaster\Api\Tools;
+use Kanboard\Plugin\Quartermaster\Helper\QuartermasterHelper;
 use Kanboard\Plugin\Quartermaster\Model\Quartermaster;
 use Kanboard\Plugin\Quartermaster\Net\Entrance;
 use Pimple\Container;
@@ -36,6 +37,29 @@ final class Plugin extends Base
                 return ['status' => $seen > 0 && $trouble === $seen ? 'failed' : 'done', 'summary' => "$seen looked at, $new new, $trouble with trouble"];
             },
         ]]);
+
+        $this->helper->register('quartermaster', QuartermasterHelper::class);
+        $this->hook->on('template:header:dropdown', ['template' => 'Quartermaster:parts/dropdown']);
+        $this->hook->on('template:project:sidebar', ['template' => 'Quartermaster:parts/project-link']);
+        $this->hook->on('template:project:dropdown', ['template' => 'Quartermaster:parts/project-link']);
+        $this->hook->on('template:dashboard:show:before-filter-box', ['template' => 'Quartermaster:parts/dashboard']);
+        $this->hook->on('kit:apps', fn (): array => [[
+            'id' => 'quartermaster.skills', 'label' => t('Skills'), 'icon' => 'graduation-cap', 'keywords' => ['skills', 'agents', 'packages', 'computers'],
+            'route' => ['QuartermasterController', 'index', 'plugin' => 'Quartermaster'], 'can' => static fn (array $user): bool => true,
+        ]]);
+        // Beige Code asks which of its add-ons this Kanboard can serve.
+        $this->hook->on('beige:addons', static fn (): array => [['id' => 'skills', 'api' => 1, 'scope' => 'user']]);
+    }
+
+    public function onStartup()
+    {
+        $controller = strtolower((string) $this->router->getController());
+        if (strcasecmp((string) $this->router->getPlugin(), 'Quartermaster') === 0) {
+            $this->hook->on('template:layout:js', ['template' => 'plugins/Quartermaster/Assets/js/quartermaster.js']);
+        } elseif ($controller !== 'dashboardcontroller') {
+            return;
+        }
+        $this->hook->on('template:layout:css', ['template' => 'plugins/Quartermaster/Assets/css/quartermaster.css']);
     }
 
     /** Local handlers named by mcp-tools.json. McpServer asks for them; nothing else does. */

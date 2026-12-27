@@ -65,6 +65,21 @@ final class Quartermaster
     /** The address of a page, for messages that leave Kanboard. */
     public function link(string $action, array $params = []): string
     {
-        return $this->container['helper']->url->to('QuartermasterController', $action, ['plugin' => 'Quartermaster'] + $params, '', true);
+        $path = $this->container['helper']->url->to('QuartermasterController', $action, ['plugin' => 'Quartermaster'] + $params);
+        return $this->base().substr($path, strlen($this->container['helper']->url->dir()));
+    }
+
+    /**
+     * Where this Kanboard is, with a slash at the end: the address its administrator set, or the one the question came
+     * to. A server behind a proxy or on another port often does not know its own name.
+     */
+    public function base(): string
+    {
+        $set = trim((string) $this->container['configModel']->get('application_url'));
+        $host = (string) $this->container['request']->getServerVariable('HTTP_HOST');
+        if ($set === '' && preg_match('/\A(?:[a-z0-9.-]+|\[[0-9a-f:]+\])(?::[0-9]{1,5})?\z/i', $host)) {
+            return ($this->container['request']->isHTTPS() ? 'https://' : 'http://').$host.$this->container['helper']->url->dir();
+        }
+        return rtrim($this->container['helper']->url->base(), '/').'/';
     }
 }

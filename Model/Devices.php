@@ -119,7 +119,7 @@ final class Devices
             $packages[] = $this->state(['package_id' => (int) $r['package_id'], 'project_id' => (int) $r['project_id'], 'name' => $r['name'], 'project' => '', 'install' => null, 'offered' => null, 'decision' => ''], $r, $unseen) + ['left' => true];
         }
         // Only what the computer reported counts. One agent that lacks something shows, even when the package is in place elsewhere.
-        $counts = array_count_values([...array_column($packages, 'state'), ...array_column(array_merge(...array_column($packages, 'attention')), 'state')]);
+        $counts = array_count_values(array_merge(...array_map(static fn (array $p): array => array_values(array_unique([$p['state'], ...array_column($p['attention'], 'state')])), $packages)));
         ksort($counts);
         return [
             'device_id' => (int) $d['id'], 'name' => $d['name'], 'platform' => $d['platform'], 'client' => $d['client'], 'created_at' => (int) $d['created_at'], 'seen_at' => (int) $d['seen_at'],

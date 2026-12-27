@@ -276,6 +276,23 @@ final class People
         return array_values($list);
     }
 
+    /** How many versions wait for a yes. Cheap enough for every page. */
+    public function waits(int $user): int
+    {
+        return count(array_unique(array_map(static fn (array $e): string => $e['package_id'].':'.$e['offered']['tree'], array_filter($this->set($user)['entries'], static fn (array $e): bool => $e['offered'] !== null && $e['decision'] === ''))));
+    }
+
+    /** One offered version with what it brings, also when it was answered already. Null when it is not offered to this person. */
+    public function askAbout(int $user, int $package, int $version): ?array
+    {
+        foreach ($this->set($user)['entries'] as $e) {
+            if ($e['package_id'] === $package && ($e['offered']['version'] ?? 0) === $version) {
+                return $this->ask($user, $e) + ['decision' => $e['decision']];
+            }
+        }
+        return null;
+    }
+
     private function ask(int $user, array $e): array
     {
         $package = $this->app->packages->find($e['package_id']);

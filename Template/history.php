@@ -1,0 +1,6 @@
+<?php $qm = $this->quartermaster; $words = ['created' => t('made it'), 'saved' => t('saved'), 'released' => t('released'), 'recalled' => t('took back'), 'assigned' => t('gave it to'), 'unassigned' => t('took it back from'), 'owner' => t('changed the owner'), 'agents' => t('chose the agents'), 'proposed' => t('suggested'), 'deleted' => t('deleted it')]; ?>
+<div class="qm" data-qm-page="history">
+<?= $this->render('Quartermaster:parts/head', ['heading' => t('Everything that happened'), 'tab' => $tab, 'waits' => $waits, 'sub' => $qm->link($qm->raw($package['name']), 'package', ['package_id' => $package['id']])]) ?>
+<ul class="qm-lines qm-card"><?php foreach ($events as $e): ?><li><span><b><?= $e['actor'] === '' ? t('Quartermaster') : $qm->raw($e['actor']) ?></b><?= $e['by_agent'] ? ' ('.t('agent').')' : '' ?> <?= $words[$e['what']] ?? $qm->raw($e['what']) ?><?= $e['version'] > 0 ? ' '.t('version %d', $e['version']) : '' ?> <?= $qm->raw($e['detail']) ?></span><small><?= $qm->time($e['at']) ?></small></li><?php endforeach ?></ul>
+<?php if ($next_before !== null): ?><p><?= $qm->link(t('Older'), 'history', ['package_id' => $package['id'], 'before' => $next_before], 'btn') ?></p><?php endif ?>
+</div>

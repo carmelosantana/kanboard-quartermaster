@@ -1,0 +1,1 @@
+<li <?= $this->app->checkMenuSelection('QuartermasterController', 'project', 'Quartermaster') ?>><?= $this->url->link(t('Skills'), 'QuartermasterController', 'project', ['plugin' => 'Quartermaster', 'project_id' => $project['id']]) ?></li>
