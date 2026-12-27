@@ -244,7 +244,7 @@ final class Devices
                 $trees[$e['install']['tree']] ??= $this->app->store->files($e['install']['tree']);
             }
         }
-        return $set + ['trees' => (object) $trees, 'user' => $this->app->service->username((int) $device['user_id']), 'device' => $device['name'], 'every' => self::EVERY, 'waiting_url' => $this->app->link('waiting')];
+        return $set + ['trees' => (object) $trees, 'user' => $this->app->service->username((int) $device['user_id']), 'device' => $device['name'], 'every' => self::EVERY, 'waiting_url' => $this->app->link('waiting'), 'client' => ClientFile::version()];
     }
 
     /** Contents by hash, only of files in its own set. It may answer fewer than asked; the computer asks for the rest again. */

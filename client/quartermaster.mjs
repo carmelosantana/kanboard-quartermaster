@@ -4,6 +4,7 @@ import {parseArgs} from 'node:util';
 import {check} from './lib/check.mjs';
 import {Client, VERSION} from './lib/client.mjs';
 import {TITLES} from './lib/agents.mjs';
+import {timer} from './lib/timer.mjs';
 
 const HELP = `quartermaster ${VERSION}: keeps the skills of your agents in step with your Kanboard
 
@@ -16,6 +17,10 @@ const HELP = `quartermaster ${VERSION}: keeps the skills of your agents in step 
   resume <package>                         take the newer version after all
   restore <package>                        put back a copy that was edited or removed here (a copy is kept)
   link <project number> <folder>           say where a project lies here; its skills go there. "unlink" takes them away
+  timer on|off|status [--every <minutes>]  run by itself in the background, 15 minutes apart unless you say otherwise
+  takeover [--agent <name>] [--apply] [--include-changed]
+                                           take skills over from the old ./install; without --apply it only lists
+  confirm on|off, allow <package>          make every new version also wait for a word on this computer
   push <checkout> [--package <name>] [--project <number>] [--watch]
                                            send the packages of its newest commit; a person releases them on Kanboard
   propose <package> [--title <text>] [--into <checkout>]
@@ -25,7 +30,7 @@ const HELP = `quartermaster ${VERSION}: keeps the skills of your agents in step 
   Every command takes --json. Accepting new versions happens on your Kanboard or in Beige Code, never here.`;
 
 const options = {json: {type: 'boolean'}, against: {type: 'string'}, name: {type: 'string'}, every: {type: 'string'}, clear: {type: 'boolean'}, 'accept-older': {type: 'boolean'}, quiet: {type: 'boolean'}, help: {type: 'boolean', short: 'h'}, version: {type: 'boolean'}, wait: {type: 'string'},
-  package: {type: 'string', multiple: true}, project: {type: 'string'}, watch: {type: 'boolean'}, force: {type: 'boolean'}, title: {type: 'string'}, note: {type: 'string'}, into: {type: 'string'}, branch: {type: 'string'}};
+  package: {type: 'string', multiple: true}, project: {type: 'string'}, watch: {type: 'boolean'}, force: {type: 'boolean'}, title: {type: 'string'}, note: {type: 'string'}, agent: {type: 'string', multiple: true}, apply: {type: 'boolean'}, 'include-changed': {type: 'boolean'}, 'even-with-timer': {type: 'boolean'}, into: {type: 'string'}, branch: {type: 'string'}};
 
 /** @returns {Promise<number>} the exit code: 0 all right, 1 something needs a look, 2 it did not work, 3 Kanboard is away */
 async function main() {
@@ -45,8 +50,18 @@ async function main() {
     case 'enrol': case 'enroll': { const [url, code] = need(2, 'enrol <address> <code>'); tell(await client.enrol({url, code, name: o.name}), r => `This computer now belongs to ${r.user} on ${r.url} as "${r.device}". Next: quartermaster sync`); return 0; }
     case 'status': { const r = client.status(); tell(r, showStatus); return 0; }
     case 'sync': need(0, 'sync'); return synced(await sync());
-    case 'undo': case 'resume': case 'restore': return synced(await sync({[command]: need(1, `${command} <package>`)[0]}));
+    case 'undo': case 'resume': case 'restore': case 'allow': return synced(await sync({[command]: need(1, `${command} <package>`)[0]}));
     case 'link': case 'unlink': { const [project, folder] = need(2, `${command} <project number> <folder>`); if (!/^[1-9]\d*$/.test(project)) throw new Error('The first word is the number of the project on Kanboard.'); client.link(Number(project), folder, command === 'link'); return client.enrolled() ? synced(await sync()) : 0; }
+    case 'confirm': { const [word] = need(1, 'confirm on|off'); if (!['on', 'off'].includes(word)) throw new Error('Use it like this: quartermaster confirm on|off'); client.confirm(word === 'on'); say(word === 'on' ? 'New versions now also wait for "quartermaster allow <package>" on this computer.' : 'What you accept on Kanboard installs here by itself again.'); return 0; }
+    case 'timer': { const r = await timer(client.env, need(1, 'timer on|off|status')[0], {minutes: Number(o.every ?? 15)}); tell(r, x => x.on ? `The timer is on${x.minutes ? `, every ${x.minutes} minutes` : ''}: ${x.files.map(f => client.env.short(f)).join(', ')}` : 'The timer is off.'); return 0; }
+    case 'takeover': {
+      need(0, 'takeover [--agent <name>] [--apply]');
+      const r = await client.takeover({agents: o.agent ?? [], apply: o.apply, changed: o['include-changed'], anyway: o['even-with-timer']});
+      tell(r, x => o.apply ? [`${x.applied.length} taken over.`, ...showSync(x.sync)] : [
+        ...x.rows.map(w => `${w.take ? 'would take over' : 'would leave   '}  ${(TITLES[w.agent] ?? 'Checkout').padEnd(12)} ${client.env.short(w.what)}  ${w.same ? 'the same as on the board' : w.old ? 'from the old installer' : 'different, and nobody knows whose: --include-changed takes it too'}`),
+        x.rows.length ? 'Nothing was changed. Add --apply to do it.' : 'Nothing is in the way.', ...(x.timer ? ['The old installer still runs every 15 minutes. Switch it off first: systemctl --user disable --now skills-sync.timer'] : [])]);
+      return 0;
+    }
     case 'push': {
       const r = await client.push(client.env.expand(need(1, 'push <checkout>')[0]), {only: o.package ?? [], project: Number(o.project ?? 0), force: o.force, watch: o.watch});
       tell(r, x => [`${x.repo} at ${x.commit.slice(0, 10)}: ${x.packages.filter(p => p.state === 'new').length} new, ${x.packages.filter(p => p.state === 'same').length} the same, ${x.packages.filter(p => !['new', 'same'].includes(p.state)).length} not sent. A person releases them on Kanboard.`, ...(x.dirty ? ['Changes that are not committed were not sent.'] : []), ...(x.elsewhere.length ? [`These lie in other repositories and were not sent: ${x.elsewhere.join(', ')}`] : []), ...x.packages.flatMap(p => p.warnings.map(w => `${p.name}: ${w}`))]);

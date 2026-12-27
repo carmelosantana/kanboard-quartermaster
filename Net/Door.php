@@ -4,20 +4,21 @@ namespace Kanboard\Plugin\Quartermaster\Net;
 
 use InvalidArgumentException;
 use JsonRPC\Exception\AccessDeniedException;
+use Kanboard\Plugin\Quartermaster\Model\ClientFile;
 use Kanboard\Plugin\Quartermaster\Model\Input;
 use Kanboard\Plugin\Quartermaster\Model\Quartermaster;
 use Kanboard\Plugin\Quartermaster\Model\Store;
 use Throwable;
 
 /**
- * What a computer asks: ?quartermaster=check|set|files|report|push|propose|enrol. Each request carries the computer's own token, which
+ * What a computer asks: ?quartermaster=check|set|files|report|push|propose|enrol|client. Each request carries the computer's own token, which
  * acts for its person within these few questions and nothing else. It can never say yes for them.
  */
 final class Door
 {
     private const BODY_MAX = 24 * 1024 * 1024;
     /** Question => the method it comes with. */
-    private const ASKS = ['check' => 'GET', 'set' => 'GET', 'files' => 'POST', 'report' => 'POST', 'push' => 'POST', 'propose' => 'POST', 'enrol' => 'POST'];
+    private const ASKS = ['client' => 'GET', 'check' => 'GET', 'set' => 'GET', 'files' => 'POST', 'report' => 'POST', 'push' => 'POST', 'propose' => 'POST', 'enrol' => 'POST'];
 
     public function __construct(private readonly Quartermaster $app)
     {
@@ -36,6 +37,10 @@ final class Door
         }
         if (($server['REQUEST_METHOD'] ?? '') !== $method) {
             return $this->say(405, ['error' => "Ask this with $method."], $server);
+        }
+        if ($what === 'client') {
+            // The program itself, for a computer that has none yet. It is the same for everyone and holds nothing secret.
+            return ['status' => 200, 'headers' => ['Content-Type' => 'text/javascript; charset=utf-8', 'Cache-Control' => 'no-store', 'X-Content-Type-Options' => 'nosniff'], 'body' => ClientFile::source()];
         }
         try {
             $devices = $this->app->devices;

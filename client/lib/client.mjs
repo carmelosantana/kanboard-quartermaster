@@ -16,6 +16,7 @@ import {State} from './state.mjs';
 import {branch, push, repository, treeAt} from './git.mjs';
 import {excludes} from './checkouts.mjs';
 import {oldInstaller} from './old.mjs';
+import {clear, obstacles} from './takeover.mjs';
 
 export const VERSION = '0.1.0';
 const STAGE = '.quartermaster-stage';
@@ -79,6 +80,28 @@ export class Client {
     this.state.saveConfig({...config, checkouts: {...all, [project]: on ? [...list, path] : list}});
     return on ? [...list, path] : list;
   }
+
+  /**
+   * Takes over what the old installer put in the way. Lists it, and changes it only with apply.
+   * @returns {Promise<object>} {rows, applied, sync}
+   */
+  async takeover({agents = [], apply = false, changed = false, anyway = false} = {}) {
+    if (!apply) { const lock = this.state.lock(); return {rows: obstacles(this.env, lock, agents), applied: [], timer: oldInstaller(this.env).timer}; }
+    if (oldInstaller(this.env).timer && !anyway) throw new Error('The old installer still runs every 15 minutes and would write into the same folders again. Switch it off first: systemctl --user disable --now skills-sync.timer');
+    const applied = await this.state.alone(async () => {
+      await this.#recover();
+      const lock = this.state.lock();
+      const rows = obstacles(this.env, lock, agents).filter(r => r.take || changed);
+      const done = await clear(this.env, this.state.config(), rows, this.folders.kept, this.say);
+      for (const r of done) { const place = lock.packages[r.key].places[r.id]; place.blocked = place.blocked.filter(b => b !== r.what); if (!place.blocked.length) delete place.blocked; }
+      this.state.saveLock(lock);
+      return done;
+    });
+    return {rows: applied, applied, sync: await this.sync()};
+  }
+
+  /** With this on, every new version also waits for a word on this computer, whatever the board says. */
+  confirm(on) { this.state.saveConfig({...this.state.config(), confirm: on}); return on; }
 
   // Sending
 
@@ -146,7 +169,7 @@ export class Client {
   /**
    * @returns {Promise<object>} {packages, warnings, changed, away, number, traffic}
    */
-  async sync({acceptOlder = false, wait = 0, only = null, restore = null, undo = null, resume = null} = {}) {
+  async sync({acceptOlder = false, wait = 0, only = null, restore = null, undo = null, resume = null, allow = null} = {}) {
     return this.state.alone(async () => {
       const config = this.state.config();
       if (!config.token) throw new Error('This computer is not enrolled yet. Make a code under "My devices" on your Kanboard and run: quartermaster enrol <address> <code>');
@@ -169,6 +192,15 @@ export class Client {
       this.#tell(lock, {undo, resume, restore});
       const entries = lock.set.entries ?? [];
       const wanted = new Map(entries.filter(e => e.install).map(e => [keyOf(e), e]));
+      lock.here = {};
+      if (config.confirm) for (const [key, e] of wanted) {
+        const p = lock.packages[key];
+        if (allow === e.name) lock.allowed = {...lock.allowed, [key]: e.install.tree};
+        if (p?.tree === e.install.tree || lock.allowed?.[key] === e.install.tree) continue;
+        lock.here[key] = e.install.version;
+        // What is there stays there. Its entry goes on with the version it has.
+        if (p) wanted.set(key, {...e, install: {...e.install, version: p.version, tree: p.tree}}); else wanted.delete(key);
+      }
 
       // Folders first, all of them, then the marketplace that names them, then the agents' own commands.
       const work = [];
@@ -179,7 +211,7 @@ export class Client {
           if (done?.changed) changed.push({name: e.name, version: this.#target(lock, key, e).version});
         } catch (error) { if (error instanceof Crash) throw error; failed.set(key, error.message); }
       }
-      if (!away) for (const key of Object.keys(lock.packages)) if (!wanted.has(key)) {
+      if (!away) for (const key of Object.keys(lock.packages)) if (!wanted.has(key) && !lock.here[key]) {
         const name = lock.packages[key].name;
         try { if (await this.#drop(ctx, lock, key)) changed.push({name, version: 0}); } catch (error) { failed.set(key, error.message); }
       }
@@ -205,7 +237,7 @@ export class Client {
     if (set.complete !== true || !Array.isArray(set.entries) || set.entries.length !== set.count || !Number.isInteger(set.number)) throw new Away('Kanboard sent only a part of the list. Nothing was changed.');
     if (!acceptOlder && last.entries && (set.number < last.number || (set.number === last.number && set.hash !== last.hash)))
       throw new Error(`Kanboard went back in time: it is at list ${set.number}, and this computer already saw ${last.number}. A backup may have been restored. Nothing was changed. If that is right, run: quartermaster sync --accept-older`);
-    lock.set = {number: set.number, hash: set.hash, entries: set.entries, trees: set.trees ?? {}, at: new Date().toISOString(), waiting_url: set.waiting_url ?? '', every: set.every ?? 900};
+    lock.set = {number: set.number, hash: set.hash, entries: set.entries, trees: set.trees ?? {}, at: new Date().toISOString(), waiting_url: set.waiting_url ?? '', client: set.client ?? '', every: set.every ?? 900};
   }
 
   /** Brings every missing content here. A package with a wrong list or a wrong byte fails alone. */
@@ -255,7 +287,7 @@ export class Client {
   #target(lock, key, e) {
     const have = lock.packages[key];
     if (have?.hold && have.hold.not === e.install.tree) return {...have.hold.use, held: true};
-    return {version: e.install.version, tree: e.install.tree, list: lock.set.trees[e.install.tree]};
+    return {version: e.install.version, tree: e.install.tree, list: lock.set.trees[e.install.tree] ?? have?.list};
   }
 
   #package(e, target) {
@@ -508,7 +540,12 @@ export class Client {
   #report(ctx, lock, failed) {
     const packages = [];
     const entries = new Map((lock.set.entries ?? []).map(e => [keyOf(e), e]));
-    for (const [key, p] of Object.entries(lock.packages)) packages.push(this.#row(p, entries.get(key), failed.get(key)));
+    for (const [key, p] of Object.entries(lock.packages)) {
+      const row = this.#row(p, entries.get(key), failed.get(key));
+      if (lock.here?.[key] && row.state === 'current') Object.assign(row, {state: 'behind', note: `Version ${lock.here[key]} waits for a word on this computer: quartermaster allow ${p.name}`});
+      packages.push(row);
+    }
+    for (const [key, version] of Object.entries(lock.here ?? {})) if (!lock.packages[key] && entries.has(key)) { const e = entries.get(key); packages.push({package_id: e.package_id, project_id: e.project_id, name: e.name, version: 0, tree: '', state: 'behind', note: `Version ${version} waits for a word on this computer: quartermaster allow ${e.name}`, places: []}); }
     for (const [key, message] of failed) if (!lock.packages[key] && entries.has(key)) { const e = entries.get(key); packages.push({package_id: e.package_id, project_id: e.project_id, name: e.name, version: 0, tree: '', state: 'failed', note: message, places: []}); }
     packages.sort((a, b) => a.name < b.name ? -1 : 1);
     return {number: lock.set.number, client: VERSION, platform: this.platform(), agents: ctx.agents.map(a => ({agent: a.agent, home: this.env.short(a.home)})), warnings: this.warnings(ctx), packages};
@@ -547,7 +584,8 @@ export class Client {
   }
 
   warnings(ctx = this.#context(this.state.lock())) {
-    const out = [...this.troubles ?? []];
+    const out = [...this.troubles ?? []], newest = ctx.lock.set.client;
+    if (newest && newest !== VERSION) out.push(`Kanboard has another version of this client (${newest}, here ${VERSION}). "My devices" shows the line that installs it.`);
     const old = oldInstaller(this.env);
     if (old.timer) out.push('The old installer still runs every 15 minutes (skills-sync.timer) and writes into the same folders. Switch it off before you take skills over.');
     for (const a of ctx.agents) for (const folder of a.linked ?? []) {
