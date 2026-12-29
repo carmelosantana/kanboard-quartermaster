@@ -42,7 +42,7 @@ export class State {
     for (const name of readdirSync(this.blobs)) if (!keep.has(name)) remove(join(this.blobs, name));
   }
 
-  /** One run at a time. A lock whose process is gone, or that is two hours old, is nobody's. */
+  /** One run at a time. A lock whose process is gone, that is from before a restart, or that is two hours old, is nobody's. */
   async alone(work, {wait = 0} = {}) {
     const file = join(this.env.data, 'run.lock');
     mkdirSync(this.env.data, {recursive: true, mode: 0o700});
@@ -50,7 +50,7 @@ export class State {
     for (;;) {
       try {
         const handle = openSync(file, 'wx', 0o600);
-        writeSync(handle, String(process.pid));
+        writeSync(handle, `${process.pid} ${boot()}`.trim());
         closeSync(handle);
         break;
       } catch (e) {
@@ -68,10 +68,13 @@ export class Busy extends Error {
   constructor() { super('Another run of Quartermaster is at work on this computer. Try again in a moment.'); }
 }
 
+/** Another one after every start of the computer, so a process number from before means nothing. Only Linux says it in a file. */
+function boot() { try { return readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim(); } catch { return ''; } }
+
 function stale(file) {
   try {
-    const pid = Number(readFileSync(file, 'utf8'));
-    if (Date.now() - statSync(file).mtimeMs > 7200000) return true;
+    const [number, from = ''] = readFileSync(file, 'utf8').split(' '), pid = Number(number), now = boot();
+    if (Date.now() - statSync(file).mtimeMs > 7200000 || (from && now && from !== now)) return true;
     if (!pid) return Date.now() - statSync(file).mtimeMs > 5000;
     if (pid === process.pid) return false;
     try { process.kill(pid, 0); return false; } catch (e) { return e.code === 'ESRCH'; }

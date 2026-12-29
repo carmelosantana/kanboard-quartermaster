@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFileSync} from 'node:fs';
 import {homedir, tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
@@ -48,6 +48,19 @@ test('only one run at a time, and a dead run does not block the next', async () 
   mkdirSync(state.env.data, {recursive: true});
   writeFileSync(join(state.env.data, 'run.lock'), '99999999');
   assert.equal(await state.alone(async () => 5), 5);
+});
+
+test('a lock from before a restart is nobody\'s, even when its number belongs to a process again', {skip: !existsSync('/proc/sys/kernel/random/boot_id')}, async () => {
+  const state = new State(new Env({env: {QM_TEST: '1', HOME: temp()}})), file = join(state.env.data, 'run.lock'), boot = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+  await state.alone(async () => assert.equal(readFileSync(file, 'utf8'), `${process.pid} ${boot}`));
+  for (const pid of [process.ppid, process.pid]) {
+    writeFileSync(file, `${pid} 00000000-0000-4000-8000-000000000000`);
+    assert.equal(await state.alone(async () => 5), 5);
+    writeFileSync(file, `${pid} ${boot}`);
+    await assert.rejects(state.alone(async () => {}), Busy, 'one from this start still counts');
+    writeFileSync(file, String(pid));
+    await assert.rejects(state.alone(async () => {}), Busy, 'and so does one that does not say');
+  }
 });
 
 test('contents that do not match their hash are refused', () => {
