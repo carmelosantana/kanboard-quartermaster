@@ -84,6 +84,13 @@ final class Devices
         return $this->mine();
     }
 
+    /** Lets a computer send packages from its Git checkouts, or stops that. What it sends still waits for a release. */
+    public function mayPush(mixed $device_id, mixed $on): array
+    {
+        $this->app->db->update('qm_devices', ['may_push' => (int) Input::yes($on, 'on')], (int) $this->own($device_id)['id']);
+        return $this->mine();
+    }
+
     /** Signs a computer out. What is installed there stays until its person removes it. */
     public function revoke(mixed $device_id): array
     {
@@ -132,7 +139,7 @@ final class Devices
         $counts = array_count_values(array_merge(...array_map(static fn (array $p): array => array_values(array_unique([$p['state'], ...array_column($p['attention'], 'state')])), $packages)));
         ksort($counts);
         return [
-            'device_id' => (int) $d['id'], 'name' => $d['name'], 'platform' => $d['platform'], 'client' => $d['client'], 'created_at' => (int) $d['created_at'], 'seen_at' => (int) $d['seen_at'],
+            'device_id' => (int) $d['id'], 'name' => $d['name'], 'platform' => $d['platform'], 'client' => $d['client'], 'created_at' => (int) $d['created_at'], 'seen_at' => (int) $d['seen_at'], 'may_push' => (int) $d['may_push'] === 1,
             'unseen' => $unseen, 'in_step' => !$unseen && (int) $d['seen_at'] > 0 && (int) $d['number'] === $set['number'] && array_diff_key($counts, ['current' => 1]) === [], 'counts' => (object) $counts,
             'agents' => json_decode($d['agents'], true), 'warnings' => json_decode($d['warnings'], true), 'packages' => $packages,
         ];
@@ -248,6 +255,7 @@ final class Devices
     public function set(array $device): array
     {
         $set = $this->app->people->set((int) $device['user_id']);
+        $this->app->people->took((int) $device['user_id'], $set['entries']);
         $trees = [];
         foreach ($set['entries'] as $e) {
             if ($e['install'] !== null) {

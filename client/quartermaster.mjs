@@ -69,7 +69,7 @@ async function main() {
     }
     case 'propose': {
       const r = await client.propose(need(1, 'propose <package>')[0], {title: o.title, note: o.note, into: o.into, to: o.branch});
-      tell(r, x => [x.kind === 'version' ? `Saved as version ${x.version} of the package. It waits for a release.` : `Suggested: ${x.title}`, ...x.files.map(f => '  ' + f), ...(x.old ? [`Careful: this is made on an older version. The newest one is ${x.old}.`] : []), x.url, ...(x.branch ? [`Branch ${x.branch.branch} is in ${client.env.short(x.branch.root)}. Nothing was pushed.`] : []), ...x.elsewhere.map(e => `Some files come from ${e.repo}. Change them there: ${e.files.join(', ')}`)]);
+      tell(r, x => [`Suggested: ${x.title}`, ...x.files.map(f => '  ' + f), ...(x.old ? [`Careful: this is made on an older version. The newest one is ${x.old}.`] : []), x.url, ...(x.branch ? [`Branch ${x.branch.branch} is in ${client.env.short(x.branch.root)}. Nothing was pushed.`] : []), ...x.elsewhere.map(e => `Some files come from ${e.repo}. Change them there: ${e.files.join(', ')}`)]);
       return 0;
     }
     case 'leave': tell(await client.leave({clear: o.clear, wait: Number(o.wait ?? 60) * 1000}), r => [r.left ? `This computer left ${r.left}.` : 'This computer was not connected.', ...(r.kept.length ? [`Your edited copies are in ${client.env.short(client.folders.kept)}: ${r.kept.join(', ')}`] : []), ...(r.told ? [] : ['Kanboard could not be told. Sign this computer out there, under "My computers".'])]); return 0;

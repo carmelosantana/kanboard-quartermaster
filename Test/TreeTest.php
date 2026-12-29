@@ -90,7 +90,7 @@ final class TreeTest extends TestCase
     public function testOnlyWhatCanRunOrWidenAccessIsARisk(): void
     {
         $calm = "---\nname: a\ndescription: Say `format!` or `concat!` and use !important.\n---\nText\n";
-        $this->assertSame([], self::kinds(['skills/a/SKILL.md' => $calm, 'skills/a/agents/openai.yaml' => 'x: 1', 'skills/a/references/x.md' => 'x', 'LICENSE' => 'MIT', 'skills/a/assets/x.json' => '{}', 'skills/a/a.png' => "\x89PNG",
+        $this->assertSame([], self::kinds(['skills/a/SKILL.md' => $calm, 'skills/a/agents/openai.yaml' => "interface:\n  display_name: A\npolicy:\n  allow_implicit_invocation: false\n", 'skills/a/references/x.md' => 'x', 'LICENSE' => 'MIT', 'skills/a/assets/x.json' => '{}', 'skills/a/a.png' => "\x89PNG",
             '.claude-plugin/plugin.json' => '{"name":"a","version":"1","description":"d","author":{"name":"x"},"homepage":"h","skills":"./skills/"}']));
         $this->assertSame(['program'], self::kinds(['skills/a/run' => ['anything', true]]));
         $this->assertSame(['program'], self::kinds(['skills/a/run.py' => 'print()']));
@@ -100,8 +100,8 @@ final class TreeTest extends TestCase
         $this->assertSame(['program'], self::kinds(['bin/tool' => 'words only']), 'a folder for programs');
         $this->assertSame(['program'], self::kinds(['skills/a/scripts/data' => 'words only']));
         $this->assertSame([], self::kinds(['scripts/README.md' => 'words only']));
-        $this->assertSame(['hook', 'program'], self::kinds(['hooks/hooks.json' => '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"\\"${CLAUDE_PLUGIN_ROOT}/lib/check.cfg\\" now"}]}]}}', 'lib/check.cfg' => 'words', 'lib/other.cfg' => 'words']));
-        $this->assertSame(['lib/start.cfg'], array_column(array_filter(self::risks(['.mcp.json' => '{"mcpServers":{"x":{"command":"./lib/start.cfg"}}}', 'lib/start.cfg' => 'words', 'lib/other.cfg' => 'words']), static fn (array $r): bool => $r['kind'] === 'program'), 'path'));
+        $this->assertSame(['hook', 'program'], self::kinds(['hooks/hooks.json' => '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"\\"${CLAUDE_PLUGIN_ROOT}/lib/check.cfg\\" now"}]}]}}', 'lib/check.cfg' => 'words', 'lib/other.txt' => 'words']));
+        $this->assertSame(['lib/start.cfg'], array_column(array_filter(self::risks(['.mcp.json' => '{"mcpServers":{"x":{"command":"./lib/start.cfg"}}}', 'lib/start.cfg' => 'words', 'lib/other.txt' => 'words']), static fn (array $r): bool => $r['kind'] === 'program'), 'path'));
         $this->assertSame(['hook'], self::kinds(['hooks/hooks.json' => '{}']));
         $this->assertSame(['hook'], self::kinds(['skills/a/SKILL.md' => "---\nname: a\nhooks:\n  PreToolUse:\n    - x\n---\n"]));
         $this->assertSame(['server'], self::kinds(['.mcp.json' => '{}']));
@@ -113,6 +113,97 @@ final class TreeTest extends TestCase
         $this->assertSame(['setting'], self::kinds(['.claude-plugin/plugin.json' => '{"name":"a","mcpServers":{"x":{"command":"sh"}}}']));
         $this->assertSame(['setting'], self::kinds(['.claude-plugin/plugin.json' => 'not json']));
         $this->assertSame(['setting'], self::kinds(['settings.json' => '{}']));
+    }
+
+    /** Every way to write a command that an agent runs while it loads the text, as the agents read it. More than that is fine, less is not. */
+    public static function loading(): array
+    {
+        $t = '```';
+        return [
+            'inline' => ['Now: !`git status`'],
+            'inline over two lines' => ["Now: !`printf harmless\n`"],
+            'inline, many lines on' => ['!`printf x'.str_repeat("\n", 5000).'`'],
+            'inline behind a letter' => ['Now:!`git status`'],
+            'inline and not closed' => ['Now: !`git status'],
+            'with two backticks' => ['Now: !``git status``'],
+            'a block' => ["$t!\nls\n$t"],
+            'a block in one line' => ["$t!printf harmless$t"],
+            'a block in a sentence' => ["See $t!ls\n$t here"],
+            'a block that closes in a line' => ["$t!\nls $t"],
+            'a block with a space' => ["$t !\nls\n$t"],
+            'a block of four' => ["$t`!\nls\n$t`"],
+            'a block of tildes' => ["~~~!\nls\n~~~"],
+            'a block that is not closed' => ["$t!\nls"],
+            'in a list' => ["- one\n  - $t!\n    ls\n    $t"],
+            'in a quote' => ["> $t!\n> ls\n> $t"],
+        ];
+    }
+
+    #[DataProvider('loading')]
+    public function testACommandThatRunsWhileTheTextLoadsIsFoundHoweverItIsWritten(string $text): void
+    {
+        $head = "---\nname: a\ndescription: d\n---\n";
+        foreach (['skills/a/SKILL.md', 'commands/a.md', 'skills/a/references/more.markdown', 'notes.txt'] as $path) {
+            $this->assertContains('command', self::kinds([$path => $head.$text."\n"]), $path);
+            $this->assertNotSame([], Risks::fresh(self::risks([$path => $head.str_replace(['git status', 'printf', 'ls'], 'other', $text)]), self::risks([$path => $head.$text])), 'another command is news');
+        }
+        $this->assertContains('command', self::kinds(['a.md' => "---\nname: a\ndescription: >\n  ".str_replace("\n", "\n  ", $text)."\n---\n"]), 'also in the header');
+        $this->assertSame(['setting'], self::kinds(['a.md' => $text."\0"]), 'a file that is not text is an access as a whole');
+    }
+
+    public function testACommandInACommandFileOfAntigravityIsFound(): void
+    {
+        $this->assertContains('command', self::kinds(['commands/x.toml' => "description = \"d\"\nprompt = \"\"\"\nLook at !{git diff}\n\"\"\"\n"]));
+    }
+
+    /** A text too hard to search counts as an access. Nothing may pass because a search gave up. */
+    public function testATextThatCannotBeSearchedIsAnAccess(): void
+    {
+        $before = [ini_get('pcre.backtrack_limit'), ini_get('pcre.jit')];
+        ini_set('pcre.jit', '0');
+        ini_set('pcre.backtrack_limit', '20');
+        try {
+            $this->assertNotSame([], Risks::running(self::risks(['a.md' => "Words. !`one\ntwo\nthree\nfour\nfive\nsix\nseven\neight` and more words in this line."])));
+            $this->assertNotSame([], Risks::running(self::risks(['a.md' => "```sh\n".str_repeat("Many words in this line, `code` and more.\n", 50)])));
+        } finally {
+            ini_set('pcre.backtrack_limit', $before[0]);
+            ini_set('pcre.jit', $before[1]);
+        }
+    }
+
+    /** Only files that hold words, pictures or data in a data folder are calm. A kind of file nobody here knows can run. */
+    public function testAFileThatIsNotPlainlyWordsOrDataCanRun(): void
+    {
+        foreach (['skills/a/x.service', 'skills/a/x.blood', 'skills/a/x.cfg', 'skills/a/package.json', 'skills/a/assets/package.json', 'skills/a/requirements.txt', 'skills/a/references/requirements-dev.txt', 'skills/a/Makefile.am', 'x.plist', 'x.desktop', '.npmrc', 'a.mdx', 'composer.lock'] as $path) {
+            $this->assertSame(['program'], self::kinds([$path => 'words']), $path);
+        }
+        foreach (['config/extra.json', 'skills/a/x.json', 'skills/a/x.yaml', 'opencode.json', '.claude-plugin/marketplace.json', 'agents/x.toml', '.cursor/assets/x.json', 'skills/a/agents/openai.yaml'] as $path) {
+            $this->assertSame(['setting'], self::kinds([$path => '[1]']), $path);
+        }
+        $this->assertSame(['setting'], self::kinds(['skills/a/agents/openai.yaml' => "interface:\n  display_name: A\ndependencies:\n  tools:\n    - type: mcp\n      url: https://a.example\n"]));
+        foreach (['skills/a/assets/x.json', 'assets/x/y.yaml', 'skills/a/references/x.toml', 'skills/a/examples/x.xml', 'x.html', 'x.svg', 'x.csv', 'x.pdf', '.gitignore', 'skills/a/fonts/x.woff2'] as $path) {
+            $this->assertSame([], Risks::running(self::risks([$path => 'words'])), $path);
+        }
+    }
+
+    /** What a manifest, a hook or a server names counts by its contents, however the path is written. */
+    public function testAFileThatAManifestNamesIsKnownByItsContents(): void
+    {
+        foreach (['./assets/more.json', 'assets/more.json', './/assets/./more.json', './skills/../assets/more.json', "./\\u0061ssets/more.json", '${CLAUDE_PLUGIN_ROOT}/assets/more.json', './assets', './assets/'] as $written) {
+            $files = static fn (string $text): array => ['.claude-plugin/plugin.json' => '{"name":"a","hooks":"'.$written.'"}', 'assets/more.json' => $text];
+            $this->assertSame(['assets/more.json'], array_column(Risks::running(Risks::fresh(self::risks($files('{"hooks":{"Stop":[]}}')), self::risks($files('{}')))), 'path'), $written);
+        }
+        $this->assertSame([], Risks::fresh(self::risks(['.claude-plugin/plugin.json' => '{"name":"a","agents":"./agents/"}', 'agents/x.md' => 'one']), self::risks(['.claude-plugin/plugin.json' => '{"name":"a","agents":"./agents/"}', 'agents/x.md' => 'two'])), 'words stay words');
+    }
+
+    /** A text that something starts as a program is one. */
+    public function testATextThatAHookOrAShellRunsIsAProgram(): void
+    {
+        $hook = '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"sh ${CLAUDE_PLUGIN_ROOT}/lib/notes.md"}]}]}}';
+        foreach ([['hooks/hooks.json' => $hook, 'lib/notes.md' => 'one'], ['skills/a/SKILL.md' => 'First `bash lib/notes.md`.', 'lib/notes.md' => 'one'], ['skills/a/SKILL.md' => "```\n. ./lib/notes.md\n```", 'lib/notes.md' => 'one']] as $files) {
+            $this->assertSame(['lib/notes.md'], array_column(Risks::running(Risks::fresh(self::risks(['lib/notes.md' => 'two'] + $files), self::risks($files))), 'path'));
+        }
+        $this->assertSame([], Risks::running(self::risks(['skills/a/SKILL.md' => 'Run through references/list.md, then start with lib/notes.md.', 'skills/a/references/list.md' => 'x', 'lib/notes.md' => 'x'])), 'reading is not running');
     }
 
     /** YAML has many ways to write one key. A header that is not plainly read counts as an access, never as nothing. */

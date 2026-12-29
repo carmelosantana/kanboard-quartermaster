@@ -12,7 +12,7 @@ use Throwable;
 
 /**
  * What a computer asks: ?quartermaster=check|set|files|report|push|propose|leave|enrol|client. Each request carries the computer's own token, which
- * acts for its person within these few questions and nothing else. It can never say yes for them.
+ * acts for its person within these few questions and nothing else. It can never say yes, save or release for them.
  */
 final class Door
 {
@@ -53,8 +53,12 @@ final class Door
                 if (!$this->app->access->active((int) $device['user_id'])) {
                     return $this->say(403, ['error' => 'The account of this computer is switched off.'], $server);
                 }
-                $this->app->access->act((int) $device['user_id']);
+                $pushes = (int) $device['may_push'] === 1;
+                $this->app->access->act((int) $device['user_id'], $what === 'push' && $pushes);
                 $devices->seen($device);
+                if ($what === 'push' && !$pushes) {
+                    return $this->say(403, ['error' => 'This computer may not send packages yet. Allow it under My computers: '.$this->app->link('computers'), 'code' => 'may_push'], $server);
+                }
             }
             $body = $method === 'POST' ? $this->body($read) : [];
             return $this->say(200, match ($what) {

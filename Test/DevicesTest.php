@@ -178,6 +178,66 @@ final class DevicesTest extends QuartermasterTestCase
         $this->assertSame(['offered-only', 'apples'], $names());
     }
 
+    /** A lost computer must not be able to change what others get, whatever its person may do. */
+    public function testAComputerOnlySuggestsAlsoWhenItsPersonManagesThePackage(): void
+    {
+        $own = $this->make('orchard', $this->orchard, as: $this->mia)['package']['id'];
+        $this->s->release($own, 1);
+        $this->qm->people->assign($own, 'project', $this->orchard);
+        $this->qm->people->decideHere($own, 1, $this->s->version($own, 1)['tree'], true);
+        ['device_id' => $device, 'token' => $token] = $this->qm->devices->create('Laptop');
+        $edit = ['package_id' => $own, 'base' => 1, 'title' => 'Better', 'files' => [['path' => 'a.md', 'content' => "one\n"]]];
+        [$status, $answer] = $this->ask('propose', $token, $edit);
+        $this->assertSame([200, 'suggestion', ['kind', 'id', 'base', 'commit', 'title', 'url', 'patches'], []], [$status, $answer['kind'], array_keys($answer), $answer['patches']], 'a receipt, and nothing of the package');
+        $this->assertSame(1, $this->as($this->mia)->package($own)['head']);
+
+        $files = ['skills/graft/SKILL.md' => self::skill('graft')];
+        $push = ['name' => 'pears', 'project_id' => $this->orchard, 'repo' => 'git.example.org/mia/skills', 'commit' => str_repeat('a', 40), 'files' => array_map(static fn (string $p, string $t): array => [$p, false, strlen($t), hash('sha256', $t)], array_keys($files), $files),
+            'contents' => array_combine(array_map(static fn (string $t): string => hash('sha256', $t), $files), array_map(base64_encode(...), $files))];
+        [$status, $answer] = $this->ask('push', $token, $push);
+        $this->assertSame(403, $status);
+        $this->assertStringContainsString('My computers', $answer['error'], 'it says where to allow it');
+        $this->as($this->tom);
+        $this->denied(fn () => $this->qm->devices->mayPush($device, true));
+        $this->as($this->bot);
+        $this->denied(fn () => $this->qm->devices->mayPush($device, true));
+        $this->as($this->mia);
+        $this->assertSame([true], array_column($this->qm->devices->mayPush($device, true)['devices'], 'may_push'));
+        [$status, $answer] = $this->ask('push', $token, $push);
+        $this->assertSame([200, 'new', 1], [$status, $answer['state'], $answer['version']]);
+        $this->assertSame([0, 'git'], [$this->as($this->mia)->package($answer['package_id'])['released'], $this->s->package($answer['package_id'])['owner']], 'it waits for a person');
+        $this->assertSame('suggestion', $this->ask('propose', $token, ['title' => 'Again', 'files' => [['path' => 'b.md', 'content' => 'x']]] + $edit)[1]['kind'], 'packages of the board stay out of its reach');
+        $this->assertSame(1, $this->as($this->mia)->package($own)['head']);
+        $this->qm->devices->mayPush($device, false);
+        $this->assertSame(403, $this->ask('push', $token, $push)[0]);
+    }
+
+    /** What a computer never got it cannot ask for by suggesting a change to it. */
+    public function testAComputerSuggestsOnlyOnTopOfFilesItsPersonAccepted(): void
+    {
+        [$id, $token] = $this->ready();
+        $this->as($this->root)->save($id, 1, ['secret.md' => 'Not released yet']);
+        $other = $this->make('orchard', $this->orchard, as: $this->mia)['package']['id'];
+        $suggest = fn (int $package, int $base): array => $this->ask('propose', $token, ['package_id' => $package, 'base' => $base, 'title' => "Change $base", 'files' => [['path' => 'secret.md', 'content' => 'x']]]);
+        $no = $suggest(9999, 1);
+        $this->assertSame(403, $no[0]);
+        $this->assertSame([$no, $no, $no], [$suggest($id, 2), $suggest($id, 9), $suggest($other, 1)], 'not released, not there and not accepted are one answer');
+        $this->assertSame(200, $suggest($id, 1)[0]);
+        $this->assertStringNotContainsString('prune', json_encode($suggest($id, 1)[1]), 'nothing of the files comes back');
+
+        $this->as($this->tom);
+        $this->qm->people->byItselfHere($id, true);
+        $this->as($this->root)->release($id, 2);
+        $this->assertSame(403, $suggest($id, 2)[0], 'no computer has it yet');
+        $this->ask('set', $token);
+        $this->assertSame(200, $suggest($id, 2)[0], 'a version that came by itself');
+        $this->as($this->root)->recall($id, 1);
+        $this->assertSame(200, $suggest($id, 1)[0], 'a version that was taken back stays on the computer when it was edited there');
+        $this->as($this->tom);
+        $this->qm->people->decideHere($id, 2, $this->s->version($id, 2)['tree'], false);
+        $this->assertSame(403, $suggest($id, 2)[0], 'they said no to it');
+    }
+
     public function testAManagerSeesWhoHasIt(): void
     {
         [$id] = $this->ready();

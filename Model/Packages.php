@@ -32,12 +32,13 @@ final class Packages
         return $this->app->db->one('SELECT * FROM qm_versions WHERE package_id = ? AND released_at > 0 AND recalled_at = 0 AND number <= ? ORDER BY number DESC LIMIT 1', [$package, min($upTo, 2147483647)]);
     }
 
-    /** Skill names of other packages. @return array<string, string> skill => package */
+    /** Skill names of other packages that the one who asks may see. @return array<string, string> skill => package */
     public function skillNames(int $except = 0): array
     {
         $names = [];
-        foreach ($this->app->db->all('SELECT p.name, t.skills FROM qm_packages p JOIN qm_versions v ON v.package_id = p.id AND v.number = p.head JOIN qm_trees t ON t.hash = v.tree WHERE p.id <> ? ORDER BY p.name', [$except]) as $row) {
-            foreach (json_decode($row['skills'], true) as $skill) {
+        $user = $this->app->access->id();
+        foreach ($this->app->db->all('SELECT p.name, p.project_id, t.skills FROM qm_packages p JOIN qm_versions v ON v.package_id = p.id AND v.number = p.head JOIN qm_trees t ON t.hash = v.tree WHERE p.id <> ? ORDER BY p.name', [$except]) as $row) {
+            foreach ($this->app->access->sees($user, $row) ? json_decode($row['skills'], true) : [] as $skill) {
                 $names[$skill['name']] ??= $row['name'];
             }
         }

@@ -5,6 +5,7 @@ import {join} from 'node:path';
 import test from 'node:test';
 import {Env} from '../../client/lib/env.mjs';
 import {treeHash} from '../../client/lib/files.mjs';
+import {Refused} from '../../client/lib/board.mjs';
 import {branch, filesAt, packagesAt, push, repoName, repository, shape, treeAt} from '../../client/lib/git.mjs';
 import {put, skill, temp} from './kit.mjs';
 
@@ -58,6 +59,13 @@ test('an older checkout does not take the board back', async () => {
   git(at, 'checkout', '-q', old);
   assert.equal((await push(env, board(now), at)).packages[0].state, 'older');
   assert.match((await push(env, board('f'.repeat(40)), at)).packages[0].note, /does not know/);
+});
+
+test('a computer that may not send says so once', async () => {
+  const at = repo({'.claude-plugin/marketplace.json': JSON.stringify({plugins: ['a', 'b'].map(name => ({name, source: `./${name}`}))}), 'a/skills/x/SKILL.md': skill('x'), 'b/skills/y/SKILL.md': skill('y')});
+  let asked = 0;
+  await assert.rejects(push(env, {ask: async () => { asked++; throw new Refused('Allow it under My computers.', 403, 'may_push'); }}, at), /My computers/);
+  assert.equal(asked, 1);
 });
 
 test('a copy is compared with the repository it claims to be from', async () => {

@@ -19,7 +19,7 @@ final class StoreTest extends QuartermasterTestCase
         $this->assertSame(self::skill(), $this->s->file($id, 'skills/prune/SKILL.md')['text']);
         $this->assertSame(['skills/prune/SKILL.md', 'skills/prune/empty', 'skills/prune/odd.dat', 'skills/prune/run.sh'], array_column($this->s->version($id)['files'], 'path'));
         $this->assertSame([['name' => 'prune', 'about' => 'How to prune an apple tree.']], $this->s->version($id)['skills']);
-        $this->assertSame(['program'], array_column($this->s->version($id)['risks'], 'kind'));
+        $this->assertSame(['skills/prune/odd.dat', 'skills/prune/run.sh'], array_column($this->s->version($id)['risks'], 'path'), 'a file nobody knows counts as a program');
         $this->assertSame(1, (int) $this->qm->db->value('SELECT COUNT(*) FROM qm_trees'));
     }
 
@@ -115,7 +115,7 @@ final class StoreTest extends QuartermasterTestCase
         $files = array_column($d['files'], null, 'path');
         $this->assertStringContainsString("-two\n+2\n", $files['a.md']['patch']);
         $this->assertNull($files['bin.dat']['patch']);
-        $this->assertSame(['run.sh'], array_column($d['new_risks'], 'path'));
+        $this->assertSame(['bin.dat', 'run.sh'], array_column($d['new_risks'], 'path'));
     }
 
     public function testWhoMayDoWhat(): void
@@ -148,8 +148,8 @@ final class StoreTest extends QuartermasterTestCase
         $this->denied(fn () => $this->s->replace($own, 1, self::files($text)));
         $this->denied(fn () => $this->s->restore($own, 1));
         $this->assertFalse($this->s->package($own)['may_edit']);
-        $sent = $this->qm->proposals->sendBack(['package_id' => $own, 'base' => 1, 'title' => 'From here', 'files' => $text], 'Laptop');
-        $this->assertSame(['suggestion', 1], [$sent['kind'], $this->s->package($own)['head']], 'a member suggests, also from a computer');
+        $sent = $this->qm->proposals->propose($own, 1, 'From here', $text);
+        $this->assertSame(['open', 1], [$sent['state'], $this->s->package($own)['head']], 'a member suggests');
         $this->assertSame(2, $this->as($this->mia)->save($own, 1, ['a.md' => 'Mine'])['version']['number']);
         $this->as($this->mia)->release($own, 2);
         $this->as($this->root)->release($site, 1);
@@ -199,6 +199,32 @@ final class StoreTest extends QuartermasterTestCase
         $this->as($this->root);
         $this->container['api'] = new class extends \JsonRPC\Server { public function getUsername(): string { return 'jsonrpc'; } };
         $this->denied(fn () => $this->s->packages());
+    }
+
+    /** Someone who may not see a package learns neither its name nor its project from what they may see. */
+    public function testNothingTellsOfPackagesAndProjectsOneCannotSee(): void
+    {
+        $this->container['projectUserRoleModel']->addUser($this->harbour, $this->otto, \Kanboard\Core\Security\Role::PROJECT_MANAGER);
+        $this->make('secret-orchard', $this->orchard);
+        $site = $this->make('site')['package']['id'];
+        $this->assertStringContainsString('secret-orchard', json_encode($this->make('third', 0)['warnings']), 'someone who sees it is warned');
+        $this->s->release($site, 1);
+        $this->qm->people->assign($site, 'project', $this->orchard);
+        $this->qm->people->assign($site, 'user', $this->tom);
+        $this->qm->people->assign($site, 'all');
+        $made = $this->make('harbour-skills', $this->harbour, as: $this->otto);
+        $this->assertStringNotContainsString('secret-orchard', json_encode($made));
+        $saved = $this->s->save($made['package']['id'], 1, ['a.md' => 'x']);
+        $this->assertStringContainsString('"site\"', json_encode($saved['warnings']), 'the site is for everyone');
+        $this->assertStringNotContainsString('secret-orchard', json_encode($saved));
+        $history = $this->s->history($site)['events'];
+        $this->assertSame(['everyone', 'one person', 'a project'], array_column(array_slice($history, 0, 3), 'detail'));
+        $this->assertStringNotContainsString('Orchard', json_encode([$history, $this->qm->people->assignments($site)]));
+        $this->as($this->tom);
+        $this->assertSame(['everyone', 'tom', 'the project Orchard'], array_column(array_slice($this->s->history($site)['events'], 0, 3), 'detail'));
+        $this->container['userModel']->update(['id' => $this->otto, 'role' => \Kanboard\Core\Security\Role::APP_MANAGER]);
+        $this->as($this->otto);
+        $this->assertSame(['everyone', 'a project', 'tom'], array_column($this->qm->people->assignments($site)['assignments'], 'to'), 'who manages it sees who has it, but not the name of a project they are not on');
     }
 
     public function testEverythingIsBounded(): void

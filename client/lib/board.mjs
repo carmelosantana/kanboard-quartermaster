@@ -5,7 +5,7 @@ import {plain} from './trust.mjs';
 export class Away extends Error {}
 /** Kanboard answered no. */
 export class Refused extends Error {
-  constructor(message, status) { super(message); this.status = status; }
+  constructor(message, status, code = '') { super(message); this.status = status; this.code = code; }
 }
 
 /** The most bytes of an answer, unpacked. A set names up to 500 packages with their files, and "files" brings up to 6 MB as base64. */
@@ -47,7 +47,7 @@ export class Board {
     let json = null;
     try { json = JSON.parse(text); } catch { /* not from Quartermaster */ }
     if (answer.ok && json !== null && typeof json === 'object') return json;
-    if (answer.status >= 400 && answer.status < 500 && answer.status !== 408 && answer.status !== 429 && typeof json?.error === 'string') throw new Refused(plain(json.error), answer.status);
+    if (answer.status >= 400 && answer.status < 500 && answer.status !== 408 && answer.status !== 429 && typeof json?.error === 'string') throw new Refused(plain(json.error), answer.status, plain(json.code, 20));
     if (answer.status >= 300 && answer.status < 400) {
       // A Kanboard without the plugin sends everyone to its sign-in page.
       const {host = url.host} = URL.canParse(answer.headers.get('location') ?? '', url) ? new URL(answer.headers.get('location'), url) : {};

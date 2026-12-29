@@ -91,6 +91,29 @@ test('what a board says is shown without control characters', async t => {
   assert.equal((await c.client.sync()).packages[0].project, 'Or [2Jchard ');
 });
 
+test('an edit in a manifest alone is an edit, and stays', async t => {
+  const board = await fakeBoard(t), c = await computer(board);
+  const files = {...FILES, '.claude-plugin/plugin.json': '{"name":"orchard","version":"1.0.0","description":"Trees"}', '.codex-plugin/plugin.json': '{"name":"orchard","skills":"./skills/"}'};
+  board.give('orchard', files);
+  await c.client.sync();
+  const root = join(c.home, '.local/share/quartermaster/market/plugins/orchard');
+  for (const [path, was, mine] of [['.claude-plugin/plugin.json', '"Trees"', '"My own trees"'], ['.codex-plugin/plugin.json', '"./skills/"', '"./my-skills/"']]) {
+    const before = get(root, path);
+    writeFileSync(join(root, path), before.replace(was, mine));
+    for (let i = 0; i < 2; i++) { await c.client.sync(); assert.ok(get(root, path).includes(mine), `${path}, run ${i + 1}`); assert.equal(board.state('orchard').state, 'edited'); }
+    assert.deepEqual([...c.client.edits('orchard').changes.keys()], [path]);
+    writeFileSync(join(root, path), before);
+  }
+  await c.client.sync();
+  assert.equal(board.state('orchard').state, 'current');
+  // The edit comes back as the next version, with only the mark of the version different and written on one line.
+  writeFileSync(join(root, '.claude-plugin/plugin.json'), get(root, '.claude-plugin/plugin.json').replace('"Trees"', '"My own trees"'));
+  board.give('orchard', {...files, '.claude-plugin/plugin.json': files['.claude-plugin/plugin.json'].replace('Trees', 'My own trees')}, {version: 2});
+  await c.client.sync();
+  assert.equal(board.state('orchard').state, 'current');
+  assert.match(get(root, '.claude-plugin/plugin.json'), /My own trees/);
+});
+
 test('two edited copies that are taken over on one day are both kept, whole', async () => {
   const home = temp(), env = new Env({env: {QM_TEST: '1', HOME: home}}), kept = join(home, 'kept');
   const rows = ['one', 'two', 'three'].map(n => ({what: join(home, n, '.agents/skills/trim'), home: `~/${n}`, agent: 'checkout', kind: 'folder', link: null}));

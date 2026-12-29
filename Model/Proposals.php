@@ -17,23 +17,46 @@ final class Proposals
     }
 
     /** Suggests changes on top of a version: files to add or change, and paths to leave out. */
-    public function propose(mixed $package_id, mixed $base, mixed $title, mixed $files = [], mixed $leave_out = [], mixed $note = '', string $device = ''): array
+    public function propose(mixed $package_id, mixed $base, mixed $title, mixed $files = [], mixed $leave_out = [], mixed $note = ''): array
     {
         $package = $this->app->service->need($package_id);
+        return $this->proposal($this->add($package, $this->app->service->row($package, Input::number($base, 'base', 1)), $title, $files, $leave_out, $note, ''));
+    }
+
+    /**
+     * What someone changed in a copy on a computer. It is always a suggestion, also when its person may save. A computer
+     * only knows the files its person took, so it suggests on top of those alone, and its answer is a receipt: nothing in
+     * it was not on that computer already.
+     */
+    public function sendBack(array $body, string $device): array
+    {
+        $package = $this->app->service->need($body['package_id'] ?? 0);
+        $version = $this->app->packages->version((int) $package['id'], Input::number($body['base'] ?? 0, 'base', 1));
+        if ($version === null || !$this->app->people->holds($this->app->access->user(), (int) $package['id'], $version['tree'])) {
+            throw new AccessDeniedException();
+        }
+        $id = $this->add($package, $version, $body['title'] ?? '', $body['files'] ?? [], $body['leave_out'] ?? [], $body['note'] ?? '', $device);
+        $row = $this->app->db->one('SELECT * FROM qm_proposals WHERE id = ?', [$id]);
+        return ['kind' => 'suggestion', 'id' => $id, 'base' => (int) $row['base'], 'commit' => $row['commit_id'], 'title' => $row['title'], 'url' => $this->app->link('proposal', ['proposal_id' => $id]),
+            'patches' => $version['owner'] === 'git' ? $this->patches($package, $version['tree'], $row) : []];
+    }
+
+    /** @param array $row the version it is made on */
+    private function add(array $package, array $row, mixed $title, mixed $files, mixed $leaveOut, mixed $note, string $device): int
+    {
         $user = $this->app->access->user();
-        $base = Input::number($base, 'base', 1);
+        $base = (int) $row['number'];
         $title = Input::text($title, 'title', 190);
         if ($title === '') {
             throw new InvalidArgumentException('Say in one line what you suggest.');
         }
-        $row = $this->app->service->row($package, $base);
-        $contents = $this->app->service->changed($package, $base, Input::files($files), Input::paths($leave_out));
-        $id = $this->app->db->write(function () use ($package, $user, $base, $title, $row, $contents, $note, $device): int {
+        $contents = $this->app->service->changed($package, $base, Input::files($files), Input::paths($leaveOut));
+        return $this->app->db->write(function () use ($package, $user, $base, $title, $row, $contents, $note, $device): int {
             $tree = $this->app->store->put($contents);
             if ($tree->hash === $row['tree']) {
                 throw new InvalidArgumentException('Nothing is different from version '.$base.'.');
             }
-            $same = $this->app->db->value("SELECT id FROM qm_proposals WHERE package_id = ? AND tree = ? AND author = ? AND state = 'open'", [(int) $package['id'], $tree->hash, $user]);
+            $same = $this->app->db->value("SELECT id FROM qm_proposals WHERE package_id = ? AND base = ? AND tree = ? AND author = ? AND state = 'open'", [(int) $package['id'], $base, $tree->hash, $user]);
             if ($same !== null) {
                 return (int) $same;
             }
@@ -42,41 +65,6 @@ final class Proposals
             $this->app->packages->log($package, $user, 'proposed', $base, $title);
             return $id;
         });
-        return $this->proposal($id);
-    }
-
-    /**
-     * What someone changed in a copy on a computer. A package the board owns gets it as a new version that waits for a
-     * release, when this person may save there and nobody changed the same files. Else it becomes a suggestion.
-     */
-    public function sendBack(array $body, string $device): array
-    {
-        $package = $this->app->service->need($body['package_id'] ?? 0);
-        $user = $this->app->access->user();
-        $base = Input::number($body['base'] ?? 0, 'base', 1);
-        $title = Input::text($body['title'] ?? '', 'title', 190);
-        if ($package['owner'] === 'board' && $this->app->access->edits($user, $package)) {
-            $contents = $this->app->service->changed($package, $base, Input::files($body['files'] ?? []), Input::paths($body['leave_out'] ?? []));
-            [$merged, $clash] = $this->onNewest($package, $this->app->store->contents($this->app->service->row($package, $base)['tree']), $contents);
-            if ($clash === []) {
-                $saved = $this->app->service->save($package['id'], (int) $package['head'], ...$this->asChanges($package, $merged), note: $title.' (from '.$device.')');
-                return ['kind' => 'version', 'version' => $saved['version']['number'], 'unchanged' => $saved['unchanged'], 'title' => $title, 'url' => $saved['package']['url'], 'patches' => []];
-            }
-        }
-        return ['kind' => 'suggestion'] + $this->propose($package['id'], $base, $title, $body['files'] ?? [], $body['leave_out'] ?? [], $body['note'] ?? '', $device);
-    }
-
-    /** @return array{files: list<array>, leave_out: list<string>} */
-    private function asChanges(array $package, array $contents): array
-    {
-        $now = $this->app->store->contents($this->app->packages->version((int) $package['id'], (int) $package['head'])['tree']);
-        $files = [];
-        foreach ($contents as $path => $file) {
-            if (($now[$path] ?? null) !== $file) {
-                $files[] = ['path' => (string) $path, 'content_base64' => base64_encode($file[0]), 'executable' => $file[1]];
-            }
-        }
-        return ['files' => $files, 'leave_out' => array_map(strval(...), array_keys(array_diff_key($now, $contents)))];
     }
 
     /** Suggestions you may see. state is open or all. */

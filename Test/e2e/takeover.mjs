@@ -20,7 +20,7 @@ const had = await plugins();
 check('the old installer filled the agents of this computer', had.length > 8 && flat('.codex/skills') > 40, `Claude Code: ${had.length} plugins; flat skills in Codex: ${flat('.codex/skills')}, Cursor: ${flat('.cursor/skills')}; plugins in Antigravity: ${flat('.gemini/config/plugins')}`);
 
 const sender = new Computer('sender', []);
-await sender.enrol('admin');
+await sender.enrol('admin', {push: true});
 for (const p of (await sender.json('push', source)).packages) {
   await qm('admin', 'release*Version', {package_id: p.package_id, version: p.version});
   await qm('admin', 'assign*Package', {package_id: p.package_id, scope: 'user', target: ids.ben});

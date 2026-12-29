@@ -8,7 +8,7 @@ import {existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, rmdirSync,
 import {arch, hostname, release} from 'node:os';
 import {basename, dirname, join} from 'node:path';
 import {Away, Board, Refused, address} from './board.mjs';
-import {CONVERTER, back, market} from './convert.mjs';
+import {CONVERTER, back, market, unmarked} from './convert.mjs';
 import {NEXT, TITLES, copyOf, detect, lacking, places} from './agents.mjs';
 import {Env, real} from './env.mjs';
 import {clearAway, differences, flush, flushTree, keepCopy, listHash, listOf, readTree, remove, rename, sha, writeFile, writeTree} from './files.mjs';
@@ -166,11 +166,11 @@ export class Client {
     if (clash.length) throw new Error(`Two copies here have different changes in the same file: ${clash.join(', ')}. Make them the same first.`);
     const files = [...changes].filter(([, f]) => f !== null).map(([path, f]) => ({path, content_base64: f.bytes.toString('base64'), executable: f.x}));
     const r = await this.#board().ask('propose', {body: {package_id: record.id, base: record.version, title: title || `Changes to ${name} from ${this.state.config().device}`, note, files, leave_out: [...changes].filter(([, f]) => f === null).map(([p]) => p)}});
-    const out = {kind: plain(r.kind), id: Number(r.id) || 0, version: Number(r.version) || 0, url: plain(r.url), title: plain(r.title), old: r.on_old_version ? Number(r.newest) || 0 : 0, files: [...changes.keys()], elsewhere: (r.patches ?? []).filter(p => p.copied).map(p => ({repo: plain(p.repo), files: p.files.map(f => plain(f))}))};
+    const entry = (this.state.lock().set.entries ?? []).find(x => x.package_id === record.id), offered = Number(entry?.offered?.version) || 0;
+    const out = {id: Number(r.id) || 0, url: plain(r.url), title: plain(r.title), old: offered > record.version ? offered : 0, files: [...changes.keys()], elsewhere: (r.patches ?? []).filter(p => p.copied).map(p => ({repo: plain(p.repo), files: p.files.map(f => plain(f))}))};
     if (into) {
-      const e = (this.state.lock().set.entries ?? []).find(x => x.package_id === record.id);
-      if (e?.install?.owner !== 'git') throw new Error('The board owns this package, so there is no repository to write a branch in.');
-      const path = /, folder (.*?)(?:, branch|$)/.exec(e.install.source)?.[1] ?? '';
+      if (entry?.install?.owner !== 'git') throw new Error('The board owns this package, so there is no repository to write a branch in.');
+      const path = /, folder (.*?)(?:, branch|$)/.exec(entry.install.source)?.[1] ?? '';
       out.branch = await branch(this.env, this.env.expand(into), {name, commit: r.commit, path, branch: to || `quartermaster/${name}-${out.id}`, title: out.title, changes});
     }
     return out;
@@ -410,12 +410,11 @@ export class Client {
 
   /** An edit that came back as the new version is no edit any more. The lock file learns what is there, and the swap finds it done. */
   #settled(have, all, seen) {
-    const coming = new Map(all.flatMap(p => (p.units ?? []).filter(u => u.files).map(u => [u.dir, listOf(u.files)])));
-    const loose = list => list.filter(f => !/^\.(?:claude|codex)-plugin\/plugin\.json$/.test(f[0]));
+    const coming = new Map(all.flatMap(p => (p.units ?? []).filter(u => u.files).map(u => [u.dir, u.files])));
     seen.edited = seen.edited.filter(({id, dir}) => {
-      const want = coming.get(dir), now = existsSync(dir) ? listOf(readTree(dir)) : null;
-      if (!want || !now || !have.places[id]?.units?.[dir] || differences(loose(want), loose(now)).length) return true;
-      have.places[id].units[dir] = {files: now};
+      const want = coming.get(dir), now = existsSync(dir) ? readTree(dir) : null;
+      if (!want || !now || !have.places[id]?.units?.[dir] || differences(listOf(unmarked(want)), listOf(unmarked(now))).length) return true;
+      have.places[id].units[dir] = {files: listOf(now)};
       return false;
     });
   }

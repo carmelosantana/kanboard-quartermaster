@@ -58,7 +58,7 @@ final class People
             $this->app->db->insertOnce('qm_assignments', ['package_id' => $id, 'scope' => $scope, 'target' => $target] + $values, 'package_id');
             $row = $this->app->db->one('SELECT id FROM qm_assignments WHERE package_id = ? AND scope = ? AND target = ?', [$id, $scope, $target]);
             $this->app->db->update('qm_assignments', $values, (int) $row['id']);
-            $this->app->packages->log($package, $user, 'assigned', $pinned, $this->to($scope, $target));
+            $this->app->packages->log($package, $user, 'assigned', $pinned, $scope.':'.$target);
         });
         return $this->assignments($id);
     }
@@ -78,16 +78,18 @@ final class People
             throw new AccessDeniedException();
         }
         $this->app->db->change('DELETE FROM qm_assignments WHERE id = ?', [(int) $row['id']]);
-        $this->app->packages->log($package, $user, 'unassigned', 0, $this->to($row['scope'], $target));
+        $this->app->packages->log($package, $user, 'unassigned', 0, $row['scope'].':'.$target);
         return $this->assignments($row['package_id']);
     }
 
-    private function to(string $scope, int $target): string
+    /** Whom something was given to, in words, for the one who asks. The names of projects they are not on stay out of it. */
+    public function to(string $scope, int $target, bool $manages): string
     {
+        $user = $this->app->access->user();
         return match ($scope) {
             'all' => 'everyone',
-            'project' => 'the project '.($this->app->container['projectModel']->getById($target)['name'] ?? $target),
-            default => $this->app->service->username($target),
+            'project' => $this->app->access->role($user, $target) === '' ? 'a project' : 'the project '.$this->app->container['projectModel']->getById($target)['name'],
+            default => $manages || $target === $user ? $this->app->service->username($target) : 'one person',
         };
     }
 
@@ -98,7 +100,7 @@ final class People
         $all = $this->app->access->manages($user, (int) $package['project_id']);
         $rows = array_filter($this->app->db->all('SELECT * FROM qm_assignments WHERE package_id = ? ORDER BY scope, target', [(int) $package['id']]), fn (array $a): bool => $all || $a['scope'] === 'all'
             || ($a['scope'] === 'user' ? (int) $a['target'] === $user : $this->app->access->role($user, (int) $a['target']) !== ''));
-        return ['assignments' => array_values(array_map(fn (array $a): array => ['id' => (int) $a['id'], 'scope' => $a['scope'], 'target' => (int) $a['target'], 'to' => $this->to($a['scope'], (int) $a['target']), 'pinned' => (int) $a['pinned'], 'required' => (bool) $a['required']], $rows))];
+        return ['assignments' => array_values(array_map(fn (array $a): array => ['id' => (int) $a['id'], 'scope' => $a['scope'], 'target' => (int) $a['target'], 'to' => $this->to($a['scope'], (int) $a['target'], $all), 'pinned' => (int) $a['pinned'], 'required' => (bool) $a['required']], $rows))];
     }
 
     /** What a project gives its people. */
@@ -220,6 +222,23 @@ final class People
             'no' => array_fill_keys(array_column(array_filter($rows, static fn (array $r): bool => (int) $r['yes'] === 0), 'tree'), true),
             'versions' => array_values(array_filter(array_map(fn (array $r): ?array => $this->app->packages->version($package, (int) $r['number']), $yes))),
         ];
+    }
+
+    /** Writes down the yes that a version stood for when it came by itself, now that a computer takes it. */
+    public function took(int $user, array $entries): void
+    {
+        $yes = array_fill_keys(array_map(static fn (array $r): string => $r['package_id'].':'.$r['tree'], $this->app->db->all('SELECT package_id, tree FROM qm_decisions WHERE user_id = ? AND yes = 1', [$user])), true);
+        foreach ($entries as $e) {
+            if ($e['install'] !== null && !isset($yes[$e['package_id'].':'.$e['install']['tree']])) {
+                $this->put($user, $e['package_id'], $this->app->packages->version($e['package_id'], $e['install']['version']), true, 'auto');
+            }
+        }
+    }
+
+    /** Are these exact files ones that this person took? Also when the version was taken back since: an edited copy of it stays on a computer. */
+    public function holds(int $user, int $package, string $tree): bool
+    {
+        return $this->app->db->value('SELECT id FROM qm_decisions WHERE user_id = ? AND package_id = ? AND tree = ? AND yes = 1', [$user, $package, $tree]) !== null;
     }
 
     /** Did this person ever answer for a version of it? Nothing gets onto a computer without a yes, and only who sees a package can give one. */

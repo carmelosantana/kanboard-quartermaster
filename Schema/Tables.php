@@ -33,7 +33,7 @@ function create_tables(PDO $pdo, array $t): void
     // The number a person's devices remember. It only grows.
     $table('qm_sets', "user_id INTEGER NOT NULL PRIMARY KEY, number INTEGER NOT NULL, hash CHAR(64) NOT NULL, at $big NOT NULL, $user");
     $table('qm_devices', "id $id, user_id INTEGER NOT NULL, name VARCHAR(80) NOT NULL, token CHAR(64) NOT NULL DEFAULT '', code CHAR(64) NOT NULL DEFAULT '', code_until $big NOT NULL DEFAULT 0,
-        created_at $big NOT NULL, seen_at $big NOT NULL DEFAULT 0, number INTEGER NOT NULL DEFAULT 0, client VARCHAR(40) NOT NULL DEFAULT '', platform VARCHAR(40) NOT NULL DEFAULT '', agents $text NOT NULL, warnings $text NOT NULL, $user");
+        created_at $big NOT NULL, seen_at $big NOT NULL DEFAULT 0, number INTEGER NOT NULL DEFAULT 0, may_push INTEGER NOT NULL DEFAULT 0, client VARCHAR(40) NOT NULL DEFAULT '', platform VARCHAR(40) NOT NULL DEFAULT '', agents $text NOT NULL, warnings $text NOT NULL, $user");
     $table('qm_reports', "device_id INTEGER NOT NULL, package_id INTEGER NOT NULL, project_id INTEGER NOT NULL DEFAULT 0, state VARCHAR(12) NOT NULL, tree CHAR(64) NOT NULL DEFAULT '', note VARCHAR(500) NOT NULL DEFAULT '', places $text NOT NULL, at $big NOT NULL,
         PRIMARY KEY (device_id, package_id, project_id), FOREIGN KEY (device_id) REFERENCES qm_devices(id) ON DELETE CASCADE, $package");
     $table('qm_proposals', "id $id, package_id INTEGER NOT NULL, base INTEGER NOT NULL, commit_id VARCHAR(64) NOT NULL DEFAULT '', tree CHAR(64) NOT NULL, title VARCHAR(190) NOT NULL, note $text NOT NULL, author INTEGER NOT NULL, by_agent INTEGER NOT NULL DEFAULT 0,

@@ -13,19 +13,23 @@ use Kanboard\Core\Security\Role;
  *    release.
  *  - An agent has the rights of its role, but it never releases, approves or accepts. Only a person does. Who is an agent
  *    is known from the Agents plugin. Without it every account counts as a person.
+ *  - A computer suggests, and that is all, whatever its person may do. When its person allowed it, it may also send
+ *    packages from Git, which then wait for a release.
  */
 final class Access
 {
     private int $acting = 0;
+    private bool $pushes = false;
 
     public function __construct(private readonly Quartermaster $app)
     {
     }
 
     /** A computer with a good token acts for its person until the request ends. 0 stops that. */
-    public function act(int $user): void
+    public function act(int $user, bool $pushes = false): void
     {
         $this->acting = $user;
+        $this->pushes = $pushes;
     }
 
     /** The account that asks, or 0. The application token has no person behind it. */
@@ -97,16 +101,22 @@ final class Access
 
     public function edits(int $user, array $package): bool
     {
-        return $this->manages($user, (int) $package['project_id']);
+        return $this->mayAdd($user, (int) $package['project_id']);
     }
 
     /** May this account make packages here? 0 is the site. */
     public function mayAdd(int $user, int $project): bool
     {
-        return $this->manages($user, $project);
+        return ($this->acting === 0 || $this->pushes) && $this->leads($user, $project);
     }
 
+    /** Nobody manages anything through a computer's token. */
     public function manages(int $user, int $project): bool
+    {
+        return $this->acting === 0 && $this->leads($user, $project);
+    }
+
+    private function leads(int $user, int $project): bool
     {
         return $project === 0 ? $this->siteManager($user) : $this->role($user, $project) === Role::PROJECT_MANAGER;
     }

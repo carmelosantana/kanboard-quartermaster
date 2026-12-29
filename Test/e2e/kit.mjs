@@ -47,10 +47,11 @@ export class Computer {
   path(...p) { return join(this.home, ...p); }
   read(...p) { const at = this.path(...p); return existsSync(at) ? readFileSync(at, 'utf8') : null; }
   write(path, text) { mkdirSync(dirname(this.path(path)), {recursive: true}); writeFileSync(this.path(path), text); }
-  async enrol(user) {
-    const {code} = await qm(user, 'invite*Device', {name: this.name});
+  async enrol(user, {push = false} = {}) {
+    const {code, device_id} = await qm(user, 'invite*Device', {name: this.name});
     const r = await this.qm('enrol', URL_BOARD, code, '--name', this.name);
     if (r.code) throw new Error(r.err);
+    if (push) await qm(user, 'set*DevicePush', {device_id, on: true});
     this.user = user;
     return r.out.trim();
   }

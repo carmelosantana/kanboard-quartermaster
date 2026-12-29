@@ -2,10 +2,13 @@
 
 namespace Kanboard\Plugin\Quartermaster\Model;
 
+use RuntimeException;
+
 /**
  * What in a package can run or widen what an agent may do, and what its text tells an agent to run, fetch or open. A
  * version that brings something new here asks people again, also when they let the package update by itself. An edit to
- * a program counts as something new. Everything is only read. When in doubt, it is on the list.
+ * a program counts as something new. Everything is only read. When in doubt, it is on the list: a kind of file, a header
+ * or a text that is not plainly harmless counts as something that can run.
  */
 final class Risks
 {
@@ -14,8 +17,16 @@ final class Risks
     public const WORDS = ['shell', 'address', 'secret', 'folder'];
 
     private const PROGRAMS = '/\.(?:sh|bash|zsh|fish|ksh|command|py|pyw|rb|pl|pm|php|phar|js|mjs|cjs|jsx|ts|mts|cts|tsx|lua|tcl|r|jl|go|rs|java|kts?|swift|applescript|scpt|ps1|psm1|bat|cmd|vbs|wsf|exe|dll|so|dylib|bin|app|msi|deb|rpm|jar|war|class|wasm|node|whl|egg|gem|crx|vsix|mcpb|dxt|zip|tar|t?gz|tgz|bz2|xz|zst|7z|rar|make|mk|gradle|awk|sql)$|(?:^|\/)(?:makefile|dockerfile|justfile|rakefile|procfile)$/i';
+    /** Words, pictures, sounds and fonts. Every other kind of file can run, or be read by something that runs. */
+    private const CALM_FILES = '/\.(?:md|markdown|mdc|txt|rst|adoc|html?|css|svg|png|jpe?g|gif|webp|avif|ico|bmp|pdf|csv|tsv|woff2?|ttf|otf|mp3|wav|ogg|flac|m4a|mp4|webm|diff|patch|tex|bib|docx|xlsx|pptx|epub)$|(?:^|\/)\.(?:gitignore|gitattributes|gitkeep|editorconfig)$/i';
+    /** Data. It is calm in a folder for data, where no agent looks for settings of its own. */
+    private const DATA = '/\.(?:json|jsonc|json5|jsonl|ndjson|ya?ml|toml|xml|ini)$/i';
+    private const DATA_FOLDERS = '/^(?!(?:.*\/)?\.)(?:.*\/)?(?:assets|references|examples|evals|data|schemas?|templates|fixtures|resources)\//i';
+    /** What a package manager, a build or a container reads and runs. */
+    private const BUILDS = '/(?:^|\/)(?:(?:package|package-lock|npm-shrinkwrap|composer|deno|pnpm-workspace|pnpm-lock|docker-compose|compose|pyproject|cargo|bunfig)(?:\.[\w-]+)?\.(?:jsonc?|ya?ml|toml)|(?:[\w.]+-)?(?:requirements|constraints)[\w.-]*\.txt|cmakelists\.txt)$/i';
+    private const TEXTS = '/\.(?:md|mdc|markdown|txt|toml|rst|adoc)$/i';
     /** Files without an ending that are words. Any other file without one can be a program, so it counts as one. */
-    private const PLAIN = '/(?:^|\/)(?:licen[cs]e|copying|notice|readme|upstream|changelog|changes|version|authors|contributors|codeowners|todo)$/i';
+    private const PLAIN = '/(?:^|\/)(?:licen[cs]e(?:-[\w.]+)?|copying|notice|readme|upstream|changelog|changes|version|authors|contributors|codeowners|todo)$/i';
     /** Agents read hooks and permissions from files with these names. */
     private const SETTINGS = '/(?:^|\/)settings(?:\.local)?\.json$|^(?:\.[a-z]+\/)?config\.(?:json|toml)$/i';
     private const FOLDERS = '/(?:^|\/)(?:bin|scripts|hooks|monitors)\/(?!.*\.(?:md|markdown|txt|png|jpe?g|webp|gif|svg)$)/i';
@@ -23,7 +34,7 @@ final class Risks
     private const MAGIC = '/\A(?:#!|\x7fELF|MZ|\xcf\xfa\xed\xfe|\xce\xfa\xed\xfe|\xca\xfe\xba\xbe|\xfe\xed\xfa)/';
     private const HOOKS = '/(?:^|\/)(?:hooks|monitors)(?:\/[^\/]+)?\.json$/i';
     private const SERVERS = '/(?:^|[\/._-])(?:mcp|lsp|mcp_config)\.json$/i';
-    private const MANIFESTS = '/(?:^|\/)(?:\.[a-z]+-plugin\/plugin|plugin|gemini-extension)\.json$/i';
+    private const MANIFESTS = '/(?:^|\/)(?:\.[a-z]+-plugin\/[^\/]+|plugin|gemini-extension)\.json$/i';
     /** Manifest entries that only name or describe. */
     private const CALM = ['$schema', 'name', 'displayName', 'version', 'description', 'author', 'homepage', 'repository', 'license', 'keywords', 'category', 'tags', 'icon', 'skills', 'interface'];
     private const TOOLS = ['allowed-tools', 'allowed_tools', 'allowedtools', 'tools', 'permissionmode', 'permission-mode', 'permissions', 'mcpservers', 'mcp-servers', 'mcp_servers'];
@@ -43,7 +54,11 @@ final class Risks
     public static function of(array $contents): array
     {
         $found = [];
-        $named = self::named($contents);
+        try {
+            $named = self::named($contents);
+        } catch (RuntimeException) {
+            $named = $contents; // then any of them may be
+        }
         foreach ($contents as $path => [$bytes, $executable]) {
             $path = (string) $path;
             // Where a program lies counts: another place can mean another moment to run it.
@@ -59,16 +74,31 @@ final class Risks
                 self::manifest($bytes, $add);
             } elseif (preg_match(self::SETTINGS, $path)) {
                 $add(isset((json_decode($bytes, true) ?: [])['hooks']) ? 'hook' : 'setting', $bytes, self::starts($bytes));
-            } elseif ($executable || isset($named[$path]) || preg_match(self::PROGRAMS, $path) || preg_match(self::FOLDERS, $path) || preg_match(self::MAGIC, $bytes)
-                || ($bytes !== '' && !str_contains(basename($path), '.') && !preg_match(self::PLAIN, $path))) {
+            } elseif (preg_match(self::BUILDS, $path) || $executable || preg_match(self::PROGRAMS, $path) || preg_match(self::FOLDERS, $path) || preg_match(self::MAGIC, $bytes)) {
                 $add('program', ($executable ? 'x' : '-').$bytes);
+            } elseif (isset($named[$path]) || ($bytes !== '' && !self::calm($path, $bytes))) {
+                preg_match(self::DATA, $path) ? $add('setting', $bytes) : $add('program', '-'.$bytes);
             }
-            if (preg_match('/\.(?:md|mdc|markdown|txt|toml)$/i', $path)) {
-                self::text($bytes, $add);
+            if (preg_match(self::TEXTS, $path)) {
+                try {
+                    self::text($path, $bytes, $add);
+                } catch (RuntimeException) {
+                    $add('setting', $bytes, 'This text could not be searched, so all of it counts.');
+                }
             }
         }
         ksort($found, SORT_STRING);
         return array_values($found);
+    }
+
+    private static function calm(string $path, string $bytes): bool
+    {
+        if (preg_match('/(?:^|\/)agents\/openai\.ya?ml$/i', $path)) {
+            // Codex reads the name of a skill here, and also servers it should start.
+            $keys = self::header($bytes);
+            return $keys !== null && array_diff(array_keys($keys), ['interface', 'policy']) === [];
+        }
+        return preg_match(self::CALM_FILES, $path) === 1 || preg_match(self::PLAIN, $path) === 1 || (preg_match(self::DATA, $path) === 1 && preg_match(self::DATA_FOLDERS, $path) === 1);
     }
 
     /** What $new has that $approved does not. */
@@ -84,33 +114,58 @@ final class Risks
         return array_values(array_filter($risks, static fn (array $risk): bool => in_array($risk['kind'], self::RUNNING, true)));
     }
 
-    /** Files that a hook, a server or a manifest names, or that the text tells an agent to run. @return array<string, true> */
+    /** Files that a hook, a server, a setting or a manifest names, or that the text tells an agent to run. @return array<string, true> */
     private static function named(array $contents): array
     {
         $text = '';
-        foreach ($contents as $path => [$bytes]) {
-            if (preg_match(self::HOOKS, (string) $path) || preg_match(self::SERVERS, (string) $path) || preg_match(self::MANIFESTS, (string) $path)) {
-                $text .= "\n".str_replace('\\/', '/', $bytes);
-            }
-        }
-        $named = [];
         $prose = '';
         foreach ($contents as $path => [$bytes]) {
-            $prose .= preg_match('/\.(?:md|mdc|markdown|txt)$/i', (string) $path) ? $bytes."\n" : '';
+            $path = (string) $path;
+            if (preg_match(self::HOOKS, $path) || preg_match(self::SERVERS, $path) || preg_match(self::SETTINGS, $path) || preg_match(self::MANIFESTS, $path)) {
+                $data = json_decode($bytes, true);
+                $strings = [];
+                if (is_array($data)) {
+                    preg_match(self::MANIFESTS, $path) && $data = array_diff_key($data, array_flip(self::CALM));
+                    array_walk_recursive($data, static function (mixed $value) use (&$strings): void { is_string($value) && $strings[] = $value; });
+                }
+                $text .= "\n".self::tidyPaths(is_array($data) ? implode("\n", $strings) : str_replace('\\/', '/', $bytes));
+            }
+            $prose .= preg_match('/\.(?:md|mdc|markdown|txt)$/i', $path) ? $bytes."\n" : '';
         }
+        $named = [];
         foreach ($contents as $path => $_) {
+            $path = (string) $path;
+            $words = preg_match('/\.(?:md|mdc|markdown)$/i', $path) === 1;
             // "run tools/build", "`bash notes.txt`", or a path at the start of a line of code: whatever the ending says, it runs.
-            $short = (string) preg_replace('~^skills/[^/]+/~', '', (string) $path);
-            $verb = '(?:run|runs|running|execute|start|launch|invoke|call|source|bash|sh|zsh|python3?|node|deno|ruby|perl|php)\s+(?:(?:the|a)\s+)?(?:(?:script|file|program)\s+)?';
-            if (!preg_match('/\.(?:md|mdc|markdown)$/i', (string) $path) && preg_match('~(?:\b'.$verb.'["\'`]?|^\s*(?:\$\s+)?(?=\./|\$))(?:\$\{CLAUDE_(?:PLUGIN_ROOT|SKILL_DIR)\}/|\./)?(?:'.preg_quote((string) $path, '~').'|'.preg_quote($short, '~').')(?![\w/-]|\.\w)~mi', $prose)) {
-                $named[(string) $path] = true;
+            $short = (string) preg_replace('~^skills/[^/]+/~', '', $path);
+            // Of a text only a shell or an interpreter makes a program: "run through list.md" means reading it.
+            $verb = $words ? '(?:(?<![\w.])\.|\b(?:source|bash|sh|zsh|python3?|node|deno|ruby|perl|php))\s+'
+                : '\b(?:run|runs|running|execute|start|launch|invoke|call|source|bash|sh|zsh|python3?|node|deno|ruby|perl|php)\s+(?:(?:the|a)\s+)?(?:(?:script|file|program)\s+)?';
+            if (preg_match('~(?:'.$verb.'["\'`]?|^\s*(?:\$\s+)?(?=\./|\$))(?:\$\{CLAUDE_(?:PLUGIN_ROOT|SKILL_DIR)\}/|\./)?(?:'.preg_quote($path, '~').'|'.preg_quote($short, '~').')(?![\w/-]|\.\w)~mi', $prose) !== 0) {
+                $named[$path] = true;
                 continue;
             }
-            if ($text !== '' && preg_match('~(?:[}/\s"\']|\./)'.preg_quote((string) $path, '~').'(?=["\'\s\\\\]|$)~m', $text) && !preg_match('/\.(?:md|json)$/i', (string) $path)) {
-                $named[(string) $path] = true;
+            // The file itself, or a folder it is in. Texts in a folder that is named stay words.
+            $places = [preg_quote($path, '~')];
+            for ($up = $words ? '.' : dirname($path); $text !== '' && $up !== '.'; $up = dirname($up)) {
+                $places[] = '(?<=/)'.preg_quote($up, '~').'/?';
+                $places[] = preg_quote($up, '~').'/';
+            }
+            if ($text !== '' && preg_match('~(?<![\w.-])(?:'.implode('|', $places).')(?![\w./-])~m', $text) !== 0) {
+                $named[$path] = true;
             }
         }
         return $named;
+    }
+
+    /** One spelling for a path: without "./", "//" and "x/../". */
+    private static function tidyPaths(string $text): string
+    {
+        do {
+            $before = $text;
+            $text = preg_replace(['~(?<=/)(?:\./|/+)~', '~(?<![^/\s"\'=])(?!\.\.?/)[^/\s"\'=]+/\.\./~'], '', $text) ?? throw new RuntimeException('A path could not be read.');
+        } while ($text !== $before);
+        return $text;
     }
 
     private static function manifest(string $bytes, callable $add): void
@@ -127,14 +182,14 @@ final class Risks
         }
     }
 
-    private static function text(string $bytes, callable $add): void
+    private static function text(string $path, string $bytes, callable $add): void
     {
         if (!mb_check_encoding($bytes, 'UTF-8') || str_contains($bytes, "\0")) {
             $add('setting', $bytes, 'This file is not plain text.');
             return;
         }
         $body = $bytes = str_replace(["\r\n", "\r", "\xEF\xBB\xBF"], ["\n", "\n", ''], $bytes);
-        if (preg_match('/\A\s*---/', $bytes) === 1) {
+        if (preg_match('/\A\s*---/', $bytes) !== 0) {
             $header = null;
             if (preg_match('/\A\s*---[ \t]*\n(.*?)(?<=\n)---[ \t]*(?:\n|\z)/s', $bytes, $m) === 1) {
                 $body = substr($bytes, strlen($m[0]));
@@ -149,11 +204,43 @@ final class Risks
             $tools !== [] && $add('tools', $said($tools), $said($tools));
             $rest !== [] && $add('setting', $said($rest), $said($rest));
         }
-        // Commands an agent runs while it loads the text: !`command` and ```! blocks.
-        if (preg_match_all('/(?:^|(?<=[\s(]))!`[^`\n]+`|^[ \t]*```+![^\n]*\n.*?^[ \t]*```/ms', $body, $m)) {
-            $add('command', implode("\n", $m[0]), implode(' ', $m[0]));
-        }
+        $loads = self::loading($path, $bytes);
+        $loads !== [] && $add('command', implode("\n", $loads), implode(' ', $loads));
         self::words($body, $add);
+    }
+
+    /**
+     * Commands an agent runs while it loads the text: !`command` and ```! blocks, and !{command} in a command file of
+     * Antigravity. Each agent reads them a little differently, so this takes more than any of them: from the mark to where
+     * it closes, or to the end of the text. In words, "`format!`" is no command.
+     *
+     * @return list<string>
+     */
+    private static function loading(string $path, string $bytes): array
+    {
+        $found = [];
+        $anywhere = preg_match('~(?:^|/)commands/~i', $path) === 1;
+        foreach (self::all('/(?:`{3,}|\~{3,})[ \t]*!|'.($anywhere ? '' : '(?<!\w)').'!`+'.(str_ends_with(strtolower($path), '.toml') ? '|!\{' : '').'/', $bytes, PREG_OFFSET_CAPTURE)[0] as [$mark, $at]) {
+            $close = match (true) {
+                $mark[0] !== '!' => str_repeat($mark[0], 3),
+                $mark === '!{' => "\n",
+                default => '`',
+            };
+            $end = strpos($bytes, $close, $at + strlen($mark));
+            $found[] = $end === false ? substr($bytes, $at) : substr($bytes, $at, $end + strlen($close) - $at);
+        }
+        return $found;
+    }
+
+    /** Every match. A search that gives up is not the same as one that finds nothing. */
+    private static function all(string $pattern, string $text, int $flags = 0): array
+    {
+        return preg_match_all($pattern, $text, $m, $flags) === false ? throw new RuntimeException('The search gave up: '.preg_last_error_msg()) : $m;
+    }
+
+    private static function replaced(string $pattern, string $by, string $text): string
+    {
+        return preg_replace($pattern, $by, $text) ?? throw new RuntimeException('The search gave up: '.preg_last_error_msg());
     }
 
     /**
@@ -205,8 +292,8 @@ final class Risks
     /** What the text tells an agent. Known by the words alone, so moving them to another file is not news. */
     private static function words(string $body, callable $add): void
     {
-        $tidy = static fn (string $line): string => trim((string) preg_replace('/\s+/', ' ', $line));
-        $prose = (string) preg_replace_callback('/^([ \t]*)(```+|~~~+)([^\n]*)\n(.*?)(?:^[ \t]*\2[ \t]*$|\z)/ms', static function (array $m) use ($add, $tidy): string {
+        $tidy = static fn (string $line): string => trim(self::replaced('/\s+/', ' ', $line));
+        $prose = preg_replace_callback('/^([ \t]*)(```+|~~~+)([^\n]*)\n(.*?)(?:^[ \t]*\2[ \t]*$|\z)/ms', static function (array $m) use ($add, $tidy): string {
             $language = strtolower((string) preg_split('/[\s{,]/', trim($m[3], " \t!{."))[0]);
             if (!in_array($language, self::CALM_CODE, true) && !str_starts_with($m[3], '!')) {
                 foreach (explode("\n", $m[4]) as $line) {
@@ -215,26 +302,22 @@ final class Risks
                 }
             }
             return "\n".$m[4]."\n";
-        }, $body);
-        preg_match_all('/(?<!!)`([^`\n]+)`/', $prose, $m);
-        foreach ($m[1] as $code) {
-            if (preg_match('/^(?:[A-Z_]+=\S* )*'.self::COMMANDS.'(?:\.exe)? \S/', $tidy($code))) {
+        }, $body) ?? throw new RuntimeException('The search gave up: '.preg_last_error_msg());
+        foreach (self::all('/(?<!!)`([^`\n]+)`/', $prose)[1] as $code) {
+            if (preg_match('/^(?:[A-Z_]+=\S* )*'.self::COMMANDS.'(?:\.exe)? \S/', $tidy($code)) !== 0) {
                 $add('shell', $tidy($code), $tidy($code));
             }
         }
-        preg_match_all('~\b(?:https?|wss?|ftp|ssh|git)://[^\s<>"\'`)\]}|\\\\]+~i', $prose, $m);
-        foreach ($m[0] as $address) {
+        foreach (self::all('~\b(?:https?|wss?|ftp|ssh|git)://[^\s<>"\'`)\]}|\\\\]+~i', $prose)[0] as $address) {
             $address = rtrim($address, '.,;:!?*_');
             $add('address', $address, $address);
         }
-        $prose = (string) preg_replace('~\b[a-z]+://\S+~i', ' ', $prose);
-        preg_match_all(self::SECRET, $prose, $m);
-        $secrets = $m[0];
+        $prose = self::replaced('~\b[a-z]+://\S+~i', ' ', $prose);
+        $secrets = self::all(self::SECRET, $prose)[0];
         foreach ($secrets as $secret) {
             $add('secret', $secret, $secret);
         }
-        preg_match_all(self::FOLDER, $prose, $m);
-        foreach (array_diff($m[0], $secrets) as $folder) {
+        foreach (array_diff(self::all(self::FOLDER, $prose)[0], $secrets) as $folder) {
             $folder = rtrim($folder, '.,;:');
             $add('folder', $folder, $folder);
         }

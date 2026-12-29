@@ -34,6 +34,10 @@ export function whole(files, {name, tree, folder, hooks = true, scoped = false})
 /** Agents only update a plugin whose version changed, so the version carries the start of the package's hash. */
 export const versionOf = (version, tree) => `${version}${version.includes('+') ? '.' : '+'}qm.${tree.slice(0, 8)}`;
 
+/** Files to compare two copies by: without the hash in the version of a manifest, and without the way its JSON is spaced. */
+export const unmarked = files => new Map([...files].map(([path, f]) => [path, !/^\.(?:claude|codex)-plugin\/plugin\.json$/.test(path) ? f
+  : {...f, bytes: Buffer.from(f.bytes.toString('latin1').replace(/("(?:[^"\\]|\\.)*")|[ \t\r\n]+/g, (_, string) => string ?? '').replace(/("version":"[^"]*?)[+.]qm\.[0-9a-f]{8}"/, '$1"'), 'latin1')}]));
+
 function manifest(f, {name, tree, hooks, must}) {
   let data;
   try { data = JSON.parse(text(f)); } catch { return f; }
@@ -135,7 +139,7 @@ export function partsOf(files) {
   for (const [path, f] of files) {
     if (!/^skills\/[^/]+\/SKILL\.md$/.test(path)) continue;
     const t = text(f);
-    if (/(?:^|[\s(])!`[^`\n]+`|^[ \t]*```+!/m.test(t)) parts.set('loading', 'commands that run while a skill loads');
+    if (/(?<!\w)!`|(?:`{3}|~{3})[ \t]*!/.test(t)) parts.set('loading', 'commands that run while a skill loads');
     if (onlyByHand(t)) parts.set('byhand', 'skills you start only yourself');
   }
   return parts;

@@ -114,7 +114,10 @@ export async function push(env, board, folder, {only = [], project = 0, force = 
         r = await board.ask('push', {body: {...body, contents: Object.fromEntries(listOf(files).filter(f => need.has(f[3])).map(f => [f[3], files.get(f[0]).bytes.toString('base64')]))}});
       }
       Object.assign(row, {state: plain(r.state, 20), version: Number(r.version) || 0, warnings: (r.warnings ?? []).map(w => plain(w)), package_id: Number(r.package_id) || 0});
-    } catch (e) { row.note = e.message; }
+    } catch (e) {
+      if (e.code === 'may_push') throw e; // then no other package goes either
+      row.note = e.message;
+    }
     say(`${row.state.padEnd(7)} ${row.name}${row.version ? ' ' + row.version : ''}${row.note ? ': ' + row.note : ''}`);
   }
   return {repo: at.repo, commit: at.commit, ref: at.ref, dirty: at.dirty, elsewhere, packages};

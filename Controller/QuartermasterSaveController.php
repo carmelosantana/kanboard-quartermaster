@@ -326,6 +326,14 @@ final class QuartermasterSaveController extends BaseController
         $this->to('computers');
     }
 
+    public function letPush(): void
+    {
+        $this->requirePost();
+        $on = $this->field('on') === '1';
+        $this->change(fn (): array => $this->qm()->devices->mayPush($this->field('device_id'), $on), $on ? t('That computer may send packages from Git now. Each one waits for a release.') : t('That computer sends nothing any more.'));
+        $this->to('computers');
+    }
+
     public function revoke(): void
     {
         $this->requirePost();

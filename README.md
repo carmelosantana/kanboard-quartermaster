@@ -40,7 +40,7 @@ quartermaster timer on    # and every 15 minutes from now on (systemd or launchd
 | `restore` | Puts back a copy you edited. Yours is kept in `~/.local/share/quartermaster/kept` |
 | `propose` | Sends what you changed in a copy to Kanboard |
 | `link 12 ~/src/app` | Says where project 12 lies here. Its skills go into that folder and nowhere else |
-| `push ~/src/skills` | Sends the packages of a checkout, at its newest commit |
+| `push ~/src/skills` | Sends the packages of a checkout, at its newest commit. Allow it for this computer first, under **My computers** |
 | `takeover` | Lists what the old installer put in the way, and takes it over with `--apply` |
 | `confirm on` | Every new version also waits for a word on this computer |
 | `leave --clear` | Disconnects and removes what it installed. Copies you edited are kept in the same folder as with `restore` |
@@ -79,10 +79,16 @@ that name is there already and is not from Quartermaster, it is left alone and r
 | Account with the role Manager | The site's packages | Yes | The site's packages | The site's packages | For themselves |
 | Administrator | All | Yes | All | All | For themselves |
 | Agent | What its account sees | Yes | As far as its account may | Never | Never |
-| Computer | What its person accepted | Yes | | Never | Never |
+| Computer | What its person accepted | On top of that | Packages from Git, when its person allowed it | Never | Never |
 
 Something new that can run is accepted only on Kanboard's own page, never over the API. Can run means a program, a hook, a
-server, a permission or a command that runs while a skill loads. A skill whose header is written in an unusual way counts too.
+server, a permission or a command that runs while a skill loads. When Quartermaster is not sure, it counts: a skill whose
+header is written in an unusual way, a kind of file it does not know, or settings outside a folder such as `assets` or
+`references`.
+
+What a computer sends back is a suggestion, also when its person may save. `push` is the one exception. It brings new
+versions of packages that Git owns, for the packages its person manages, and they wait for a release like any other. A
+computer may do that only after its person allowed it, one computer at a time.
 
 Everything else a person may do, they may also do over the API and MCP with their own token, and that includes releasing.
 Quartermaster knows from the Agents plugin which accounts are agents. Without that plugin an agent's account counts as a

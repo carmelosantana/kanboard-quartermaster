@@ -220,16 +220,13 @@ final class Service
     public function history(mixed $package_id, mixed $before = 0): array
     {
         $package = $this->need($package_id);
-        return $this->events('package_id = ?', [(int) $package['id']], $before);
-    }
-
-    private function events(string $where, array $values, mixed $before): array
-    {
+        $manages = $this->app->access->manages($this->app->access->user(), (int) $package['project_id']);
+        $detail = fn (array $e): string => in_array($e['what'], ['assigned', 'unassigned'], true) ? $this->app->people->to(strtok($e['detail'], ':'), (int) strtok(':'), $manages) : $e['detail'];
         $before = Input::number($before, 'before') ?: 2147483647;
-        $rows = $this->app->db->all("SELECT * FROM qm_events WHERE $where AND id < ? ORDER BY id DESC LIMIT ".(self::PAGE + 1), [...$values, $before]);
+        $rows = $this->app->db->all('SELECT * FROM qm_events WHERE package_id = ? AND id < ? ORDER BY id DESC LIMIT '.(self::PAGE + 1), [(int) $package['id'], $before]);
         $more = count($rows) > self::PAGE;
         $rows = array_slice($rows, 0, self::PAGE);
-        return ['events' => array_map(fn (array $e): array => ['id' => (int) $e['id'], 'at' => (int) $e['at'], 'actor' => $this->username((int) $e['actor']), 'by_agent' => (bool) $e['by_agent'], 'what' => $e['what'], 'version' => (int) $e['number'], 'detail' => $e['detail'], 'package' => $e['name']], $rows), 'next_before' => $more ? (int) end($rows)['id'] : null];
+        return ['events' => array_map(fn (array $e): array => ['id' => (int) $e['id'], 'at' => (int) $e['at'], 'actor' => $this->username((int) $e['actor']), 'by_agent' => (bool) $e['by_agent'], 'what' => $e['what'], 'version' => (int) $e['number'], 'detail' => $detail($e), 'package' => $e['name']], $rows), 'next_before' => $more ? (int) end($rows)['id'] : null];
     }
 
     /** Saved versions that wait for a release by you. */

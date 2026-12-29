@@ -146,22 +146,26 @@ final class SourcesTest extends QuartermasterTestCase
         $this->assertSame([true, 1, 2], [$again['on_old_version'], $again['base'], $again['newest']]);
     }
 
-    public function testWhatComesBackFromAComputerIsAVersionForTheBoardAndASuggestionForGit(): void
+    public function testWhatComesBackFromAComputerIsASuggestionThatAManagerTakesOver(): void
     {
         $board = $this->make('orchard', $this->orchard, ['skills/prune/SKILL.md' => self::skill(), 'a.md' => "one\n"], $this->mia)['package']['id'];
-        $this->as($this->mia)->save($board, 1, ['b.md' => 'other']);
+        $this->as($this->mia)->release($board, 1);
+        $accept = fn (int $id) => $this->qm->people->decideHere($id, 1, $this->s->version($id, 1)['tree'], true);
+        $accept($board);
+        $this->s->save($board, 1, ['b.md' => 'other']);
         $body = ['package_id' => $board, 'base' => 1, 'title' => 'Better', 'files' => [['path' => 'a.md', 'content' => "two\n"]]];
         $r = $this->qm->proposals->sendBack($body, 'Laptop');
-        $this->assertSame(['version', 3, ['a.md', 'b.md', 'skills/prune/SKILL.md'], 'saved'], [$r['kind'], $r['version'], array_column($this->s->version($board, 3)['files'], 'path'), $this->s->version($board, 3)['state']]);
-        $this->assertSame([], $this->qm->proposals->proposals()['proposals']);
-        $this->assertSame('suggestion', $this->qm->proposals->sendBack(['files' => [['path' => 'a.md', 'content' => "three\n"]]] + $body, 'Laptop')['kind'], 'the same file was changed since');
-        foreach ([$this->vera, $this->tom] as $user) {
-            $this->as($user);
-            $this->assertSame('suggestion', $this->qm->proposals->sendBack($body, 'Phone')['kind'], 'someone who may not save there');
-        }
+        $this->assertSame(['suggestion', 2], [$r['kind'], $this->s->package($board)['head']]);
+        $this->assertSame(3, $this->qm->proposals->accept($r['id'])['version'], 'on top of the newest');
+        $this->assertSame(['a.md', 'b.md', 'skills/prune/SKILL.md'], array_column($this->s->version($board, 3)['files'], 'path'));
+        $this->as($this->tom);
+        $this->denied(fn () => $this->qm->proposals->sendBack($body, 'Phone'));
         $this->as($this->root);
-        $r = $this->qm->proposals->sendBack(['package_id' => $this->pushed(), 'base' => 1, 'title' => 'x', 'files' => [['path' => 'README.md', 'content' => 'y']]], 'Laptop');
-        $this->assertSame('suggestion', $r['kind']);
+        $git = $this->pushed();
+        $this->s->release($git, 1);
+        $accept($git);
+        $r = $this->qm->proposals->sendBack(['package_id' => $git, 'base' => 1, 'title' => 'x', 'files' => [['path' => 'README.md', 'content' => 'y']]], 'Laptop');
+        $this->assertSame(['suggestion', 'git.example.org/ada/skills', str_repeat('a', 40)], [$r['kind'], $r['patches'][0]['repo'], $r['commit']]);
         $this->qm->proposals->decline($r['id'], 'No');
         $this->assertNotContains($r['id'], array_column($this->qm->proposals->proposals()['proposals'], 'id'), 'it leaves the list');
     }

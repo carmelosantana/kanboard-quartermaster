@@ -473,7 +473,7 @@
         {
             "name": "quartermaster_mine",
             "title": "Quartermaster skills for you",
-            "description": "Your own agent skills in Quartermaster. Waiting shows released versions that need your yes, with what changed and what can run. Answer says yes or no to exactly one version. An agent can never say yes, and what can run is accepted only on the Kanboard page that waiting links to. Computers lists where your skills are and in what state, rename and sign_out change that list, and stop_updates ends automatic updates of a package.",
+            "description": "Your own agent skills in Quartermaster. Waiting shows released versions that need your yes, with what changed and what can run. Answer says yes or no to exactly one version. An agent can never say yes, and what can run is accepted only on the Kanboard page that waiting links to. Computers lists where your skills are and in what state, rename, let_push and sign_out change that list, let_push allows or stops one computer sending packages from its Git checkouts, and stop_updates ends automatic updates of a package.",
             "profiles": [
                 "full",
                 "admin"
@@ -510,6 +510,10 @@
                     "type": "string",
                     "maxLength": 80,
                     "description": "The new name."
+                },
+                "on": {
+                    "type": "boolean",
+                    "description": "true allows it, false stops it."
                 }
             },
             "actions": [
@@ -552,6 +556,18 @@
                         "required": [
                             "device_id",
                             "name"
+                        ],
+                        "optional": []
+                    },
+                    "errors": []
+                },
+                {
+                    "name": "let_push",
+                    "handler": "letPush",
+                    "params": {
+                        "required": [
+                            "device_id",
+                            "on"
                         ],
                         "optional": []
                     },

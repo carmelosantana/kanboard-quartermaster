@@ -345,6 +345,10 @@ final class PageTest extends QuartermasterTestCase
         $this->assertStringContainsString('data-state="unseen"', $this->look('computers'));
         $this->act('rename', ['device_id' => $made['device_id'], 'name' => 'Desk two']);
         $this->assertStringContainsString('Desk two', $this->look('computers'));
+        $this->act('letPush', ['device_id' => $made['device_id'], 'on' => '1']);
+        $this->assertTrue($this->qm->devices->mine()['devices'][0]['may_push']);
+        $this->act('letPush', ['device_id' => $made['device_id'], 'on' => '0']);
+        $this->assertFalse($this->qm->devices->mine()['devices'][0]['may_push']);
         $this->act('revoke', ['device_id' => $made['device_id']]);
         $this->assertSame([], $this->qm->devices->mine()['devices']);
     }
