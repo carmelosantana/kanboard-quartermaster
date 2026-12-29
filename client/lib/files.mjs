@@ -87,6 +87,15 @@ export function rename(from, to) {
   }
 }
 
+/**
+ * Moves a folder of ours out of the way, to be deleted later. On an overlay (a USB stick that forgets, a container) a folder
+ * that came with the image cannot be renamed. It is deleted in place then: nobody reads the moved one, and what someone
+ * wrote was copied before.
+ */
+export function clearAway(from, to) {
+  try { rename(from, to); } catch (e) { if (e.code !== 'EXDEV') throw e; remove(from); }
+}
+
 export const remove = path => rmSync(path, {recursive: true, force: true, maxRetries: 3});
 export function readJson(file, fallback = null) {
   let text;

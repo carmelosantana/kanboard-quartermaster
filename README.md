@@ -118,6 +118,7 @@ docker compose -f Test/e2e/docker-compose.yml up -d --wait      # a throwaway Ka
 node Test/e2e/whole.mjs                                         # two people, an agent and three computers
 MARKETPLACE=<copy of a marketplace> node Test/e2e/marketplace.mjs   # and takeover.mjs
 PLAYWRIGHT=<folder of playwright> node Test/e2e/pages.mjs
+node Test/e2e/overlay.mjs                                       # a home folder on an overlay; needs no Kanboard
 docker compose -f Test/e2e/docker-compose.yml down -v
 ```
 

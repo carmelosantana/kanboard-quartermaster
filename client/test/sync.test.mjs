@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import {cpSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
+import fs, {appendFileSync, cpSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
 import {join} from 'node:path';
 import test from 'node:test';
 import {readTree, treeHash} from '../lib/files.mjs';
@@ -82,6 +83,51 @@ test('an edited copy stays, stands still, and comes back in the package\'s own w
   assert.equal(board.state('orchard').state, 'current');
   const kept = join(c.home, '.local/share/quartermaster/kept');
   assert.equal(get(kept, readdirSync(kept)[0], '1-orchard-prune/SKILL.md'), mine, 'what they wrote is still somewhere');
+});
+
+test('restore puts a copy back also when there is no newer version', async t => {
+  const board = await fakeBoard(t), c = await computer(board);
+  board.give('orchard', PACK);
+  await c.client.sync();
+  const flat = join(c.home, '.codex/skills/orchard-prune'), root = market(c, 'orchard'), was = [flat, root].map(d => treeHash(readTree(d)));
+  for (const d of [flat, join(root, 'skills/graft')]) { appendFileSync(join(d, 'SKILL.md'), 'Mine.\n'); writeFileSync(join(d, 'more.md'), 'Mine too.\n'); }
+  await c.client.sync();
+  assert.equal(board.state('orchard').state, 'edited');
+  await c.client.sync({restore: 'orchard'});
+  assert.deepEqual([flat, root].map(d => treeHash(readTree(d))), was);
+  await c.client.sync();
+  assert.equal(board.state('orchard').state, 'current', 'and the next run sees no edit');
+  const kept = join(c.home, '.local/share/quartermaster/kept');
+  assert.match(get(kept, readdirSync(kept)[0], '1-orchard/skills/graft/more.md') ?? get(kept, readdirSync(kept)[0], '2-orchard/skills/graft/more.md'), /Mine too/);
+});
+
+test('a folder that cannot be renamed, because an image brought it, is replaced all the same', async t => {
+  // Overlayfs answers EXDEV for a folder of its lower layer: a USB stick that forgets, a container with skills in its image.
+  const board = await fakeBoard(t), c = await computer(board);
+  board.give('orchard', PACK);
+  await c.client.sync();
+  const real = fs.renameSync, refused = [];
+  fs.renameSync = (from, to) => {
+    if (to.includes('.quartermaster-stage') && fs.lstatSync(from).isDirectory()) { refused.push(from); throw Object.assign(new Error('EXDEV: cross-device link not permitted'), {code: 'EXDEV'}); }
+    return real(from, to);
+  };
+  syncBuiltinESMExports();
+  t.after(() => { fs.renameSync = real; syncBuiltinESMExports(); });
+  board.give('orchard', {...PACK, 'skills/prune/SKILL.md': skill('prune', 'Newer.')}, {version: 2});
+  await c.client.sync();
+  assert.ok(refused.length > 1);
+  assert.match(get(c.home, '.codex/skills/orchard-prune/SKILL.md'), /Newer/);
+  assert.match(get(market(c, 'orchard'), 'skills/prune/SKILL.md'), /Newer/);
+  await c.client.sync({undo: 'orchard'});
+  assert.doesNotMatch(get(c.home, '.codex/skills/orchard-prune/SKILL.md'), /Newer/);
+  c.client.env.env.QM_CRASH_AT = 'between';
+  await assert.rejects(c.client.sync({resume: 'orchard'}), /Stopped on purpose/);
+  delete c.client.env.env.QM_CRASH_AT;
+  await c.client.sync();
+  assert.match(get(c.home, '.codex/skills/orchard-prune/SKILL.md'), /Newer/);
+  board.take(1);
+  await c.client.sync();
+  assert.deepEqual([existsSync(market(c, 'orchard')), existsSync(join(c.home, '.codex/skills/orchard-prune')), leftovers(c.home)], [false, false, []]);
 });
 
 test('what is not ours is left alone and reported', async t => {

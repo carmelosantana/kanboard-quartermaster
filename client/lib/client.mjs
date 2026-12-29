@@ -11,7 +11,7 @@ import {Away, Board, Refused, address} from './board.mjs';
 import {CONVERTER, back, market} from './convert.mjs';
 import {NEXT, TITLES, copyOf, detect, lacking, places} from './agents.mjs';
 import {Env, real} from './env.mjs';
-import {checkPaths, differences, listHash, listOf, readTree, remove, rename, sha, writeFile, writeTree} from './files.mjs';
+import {checkPaths, clearAway, differences, listHash, listOf, readTree, remove, rename, sha, writeFile, writeTree} from './files.mjs';
 import {State} from './state.mjs';
 import {branch, push, repository, treeAt} from './git.mjs';
 import {excludes} from './checkouts.mjs';
@@ -338,6 +338,7 @@ export class Client {
 
     const steps = [];
     const stage = this.#stages();
+    const undone = new Set(force ? seen.edited.map(e => e.dir) : []); // right by the lock file, but not on the disk
     for (const place of all) {
       const old = have?.places[place.id];
       const row = next.places[place.id] = {agent: place.agent, home: place.home, shown: place.shown, parts: place.parts, ...(place.by ? {by: place.by} : {}), ...(place.cannot ? {cannot: place.cannot} : {}), ...(place.trust ? {trust: place.trust} : {}), units: {}};
@@ -351,7 +352,7 @@ export class Client {
         const here = exists(unit.dir);
         if (!was && here) { (row.blocked ??= []).push(unit.dir); continue; } // someone else's
         row.units[unit.dir] = record;
-        const same = was && here && (unit.link ? was.link === unit.link && linkTo(unit.dir) === unit.link : !was.link && listHash(was.files) === listHash(record.files));
+        const same = was && here && !undone.has(unit.dir) && (unit.link ? was.link === unit.link && linkTo(unit.dir) === unit.link : !was.link && listHash(was.files) === listHash(record.files));
         if (!same) steps.push({dir: unit.dir, staged: stage(unit.dir), old: stage(unit.dir), files, link: unit.link ?? null});
       }
       if (place.tool) { row.tool = true; if (old?.tool && old.copy) row.copy = old.copy; if (old?.ours) row.ours = true; }
@@ -410,7 +411,7 @@ export class Client {
   #finish(journal, lock) {
     for (const s of journal.steps) {
       if (s.staged && !exists(s.staged)) continue; // done before
-      if (exists(s.dir)) { mkdirSync(dirname(s.old), {recursive: true}); if (exists(s.old)) remove(s.old); rename(s.dir, s.old); }
+      if (exists(s.dir)) { mkdirSync(dirname(s.old), {recursive: true}); if (exists(s.old)) remove(s.old); clearAway(s.dir, s.old); }
       this.#crash('between');
       if (s.staged) { mkdirSync(dirname(s.dir), {recursive: true}); rename(s.staged, s.dir); }
       this.#crash('swapped');
