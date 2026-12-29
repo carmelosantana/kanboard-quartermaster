@@ -50,6 +50,17 @@ final class DevicesTest extends QuartermasterTestCase
         $this->assertStringNotContainsString($answer['token'], json_encode($this->qm->db->all('SELECT * FROM qm_devices')), 'only its hash is stored');
     }
 
+    public function testAComputerThatLeavesIsOffTheListAndItsTokenIsWorthNothing(): void
+    {
+        [, $token] = $this->ready();
+        $other = $this->qm->devices->create('Desk')['token'];
+        $this->assertSame(405, $this->ask('leave', $token)[0], 'a link cannot sign a computer out');
+        $this->assertSame([200, ['ok' => true]], $this->ask('leave', $token, []));
+        $this->assertSame([401, 401, 200], [$this->ask('check', $token)[0], $this->ask('leave', $token, [])[0], $this->ask('check', $other)[0]]);
+        $this->as($this->tom);
+        $this->assertSame(['Desk'], array_column($this->qm->devices->mine()['devices'], 'name'));
+    }
+
     public function testOnlyAPersonAddsDevicesAndOnlyTheirOwn(): void
     {
         $this->as($this->bot);

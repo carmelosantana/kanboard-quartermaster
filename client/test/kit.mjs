@@ -41,8 +41,10 @@ export async function fakeBoard(t) {
     board.asked.push(what);
     const say = (status, json) => { a.writeHead(status, {'Content-Type': 'application/json'}); a.end(JSON.stringify(json)); };
     if (board.down) return q.socket.destroy();
+    if (board.sends) { a.writeHead(302, {Location: board.sends}); return a.end(); }
     if (what === 'enrol') return JSON.parse(body).code === 'GOOD' ? say(200, {token: board.token, device_id: 1, user: 'tom'}) : say(403, {error: 'This code is wrong, used or too old.'});
     if (q.headers['x-quartermaster-token'] !== board.token) return say(401, {error: 'This computer is not signed in to this board.'});
+    if (what === 'leave') { board.token = 'qmd_gone'; return say(200, {ok: true}); }
     if (what === 'check') return say(200, {n: board.number, same: url.searchParams.get('n') === String(board.number) && url.searchParams.get('h') === hashNow().slice(0, 16), every: 900});
     if (what === 'set') return say(200, {number: board.number, hash: hashNow(), complete: !board.partial, count: board.entries.length, entries: board.entries, trees: board.trees, waiting_url: 'http://board/waiting', every: 900});
     if (what === 'files') return say(200, {files: Object.fromEntries(JSON.parse(body).hashes.map(h => { let b = board.contents.get(h); if (h === board.spoil) { b = Buffer.from(b); b[0] ^= 1; } return [h, b.toString('base64')]; }))});

@@ -33,7 +33,11 @@ export class Board {
     try { json = JSON.parse(text); } catch { /* not from Quartermaster */ }
     if (answer.ok && json !== null && typeof json === 'object') return json;
     if (answer.status >= 400 && answer.status < 500 && answer.status !== 408 && answer.status !== 429 && typeof json?.error === 'string') throw new Refused(json.error, answer.status);
-    if (answer.status >= 300 && answer.status < 400) throw new Away(`${url.host} sends this computer somewhere else. Check the address of the board.`);
+    if (answer.status >= 300 && answer.status < 400) {
+      // A Kanboard without the plugin sends everyone to its sign-in page.
+      const {host = url.host} = URL.canParse(answer.headers.get('location') ?? '', url) ? new URL(answer.headers.get('location'), url) : {};
+      throw new Away(host === url.host ? `${url.host} has no Quartermaster plugin at this address.` : `${url.host} sends this computer on to ${host}. Check the address.`);
+    }
     throw new Away(json?.error ?? `${url.host} answered, but not as a Kanboard with Quartermaster (status ${answer.status}).`);
   }
 }
@@ -42,7 +46,7 @@ export class Board {
 export function address(url) {
   let u;
   try { u = new URL(url); } catch { throw new Error('This is not an address: ' + url); }
-  if (u.protocol !== 'https:' && !(u.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname))) throw new Error('The board needs an https:// address.');
+  if (u.protocol !== 'https:' && !(u.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname))) throw new Error('Use an https:// address. Plain http is only for a Kanboard on this computer.');
   if (u.username || u.password) throw new Error('Leave the name and password out of the address.');
   u.search = '';
   u.hash = '';

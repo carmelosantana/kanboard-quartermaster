@@ -11,14 +11,14 @@ use Kanboard\Plugin\Quartermaster\Model\Store;
 use Throwable;
 
 /**
- * What a computer asks: ?quartermaster=check|set|files|report|push|propose|enrol|client. Each request carries the computer's own token, which
+ * What a computer asks: ?quartermaster=check|set|files|report|push|propose|leave|enrol|client. Each request carries the computer's own token, which
  * acts for its person within these few questions and nothing else. It can never say yes for them.
  */
 final class Door
 {
     private const BODY_MAX = 24 * 1024 * 1024;
     /** Question => the method it comes with. */
-    private const ASKS = ['client' => 'GET', 'check' => 'GET', 'set' => 'GET', 'files' => 'POST', 'report' => 'POST', 'push' => 'POST', 'propose' => 'POST', 'enrol' => 'POST'];
+    private const ASKS = ['client' => 'GET', 'check' => 'GET', 'set' => 'GET', 'files' => 'POST', 'report' => 'POST', 'push' => 'POST', 'propose' => 'POST', 'leave' => 'POST', 'enrol' => 'POST'];
 
     public function __construct(private readonly Quartermaster $app)
     {
@@ -64,6 +64,7 @@ final class Door
                 'report' => $devices->report($device, $body),
                 'push' => $this->app->sources->push($body),
                 'propose' => $this->app->proposals->sendBack($body, $device['name']),
+                'leave' => $devices->leave($device),
                 'enrol' => $devices->redeem($body['code'] ?? '', $body['name'] ?? '', $body['client'] ?? '', $body['platform'] ?? ''),
             }, $server);
         } catch (AccessDeniedException) {

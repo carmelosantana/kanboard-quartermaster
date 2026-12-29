@@ -43,7 +43,7 @@ quartermaster timer on    # and every 15 minutes from now on (systemd or launchd
 | `push ~/src/skills` | Sends the packages of a checkout, at its newest commit |
 | `takeover` | Lists what the old installer put in the way, and takes it over with `--apply` |
 | `confirm on` | Every new version also waits for a word on this computer |
-| `leave --clear` | Disconnects and removes what it installed |
+| `leave --clear` | Disconnects and removes what it installed. Copies you edited are kept in the same folder as with `restore` |
 
 Beige Code has all of this as an add-on, without the command.
 

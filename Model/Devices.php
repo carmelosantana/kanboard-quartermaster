@@ -92,6 +92,13 @@ final class Devices
         return $this->mine();
     }
 
+    /** The same, asked by the computer itself. */
+    public function leave(array $device): array
+    {
+        $this->app->db->change('DELETE FROM qm_devices WHERE id = ?', [(int) $device['id']]);
+        return ['ok' => true];
+    }
+
     /** Your computers, and the state of every package on each. */
     public function mine(): array
     {

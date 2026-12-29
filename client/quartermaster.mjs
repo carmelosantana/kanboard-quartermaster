@@ -30,7 +30,7 @@ const HELP = `quartermaster ${VERSION}: keeps the skills of your agents in step 
   Every command takes --json. Accepting new versions happens on your Kanboard or in Beige Code, never here.`;
 
 const options = {json: {type: 'boolean'}, against: {type: 'string'}, name: {type: 'string'}, every: {type: 'string'}, clear: {type: 'boolean'}, 'accept-older': {type: 'boolean'}, quiet: {type: 'boolean'}, help: {type: 'boolean', short: 'h'}, version: {type: 'boolean'}, wait: {type: 'string'},
-  package: {type: 'string', multiple: true}, project: {type: 'string'}, watch: {type: 'boolean'}, force: {type: 'boolean'}, title: {type: 'string'}, note: {type: 'string'}, agent: {type: 'string', multiple: true}, apply: {type: 'boolean'}, 'include-changed': {type: 'boolean'}, 'even-with-timer': {type: 'boolean'}, into: {type: 'string'}, branch: {type: 'string'}};
+  package: {type: 'string', multiple: true}, project: {type: 'string'}, watch: {type: 'boolean'}, force: {type: 'boolean'}, title: {type: 'string'}, note: {type: 'string'}, agent: {type: 'string', multiple: true}, apply: {type: 'boolean'}, 'include-changed': {type: 'boolean'}, 'even-with-timer': {type: 'boolean'}, into: {type: 'string'}, by: {type: 'string'}, branch: {type: 'string'}};
 
 /** @returns {Promise<number>} the exit code: 0 all right, 1 something needs a look, 2 it did not work, 3 Kanboard is away */
 async function main() {
@@ -47,7 +47,7 @@ async function main() {
   const synced = r => { tell(r, showSync); return r.away ? 3 : r.packages.some(p => ['failed', 'conflict', 'edited'].includes(p.state)) ? 1 : 0; };
   switch (command) {
     case 'check': { const r = check(client.env, client.state, {against: o.against && client.env.expand(o.against)}); tell(r, showCheck); return r.places.some(p => p.missing.length || p.skills.some(s => s.state === 'differs')) ? 1 : 0; }
-    case 'enrol': case 'enroll': { const [url, code] = need(2, 'enrol <address> <code>'); tell(await client.enrol({url, code, name: o.name}), r => `This computer now belongs to ${r.user} on ${r.url} as "${r.device}". Next: quartermaster sync`); return 0; }
+    case 'enrol': case 'enroll': { const [url, code] = need(2, 'enrol <address> <code>'); tell(await client.enrol({url, code, name: o.name, by: o.by}), r => `This computer now belongs to ${r.user} on ${r.url} as "${r.device}". Next: quartermaster sync`); return 0; }
     case 'status': { const r = client.status(); tell(r, showStatus); return 0; }
     case 'sync': need(0, 'sync'); return synced(await sync());
     case 'undo': case 'resume': case 'restore': case 'allow': return synced(await sync({[command]: need(1, `${command} <package>`)[0]}));
@@ -72,7 +72,7 @@ async function main() {
       tell(r, x => [x.kind === 'version' ? `Saved as version ${x.version} of the package. It waits for a release.` : `Suggested: ${x.title}`, ...x.files.map(f => '  ' + f), ...(x.old ? [`Careful: this is made on an older version. The newest one is ${x.old}.`] : []), x.url, ...(x.branch ? [`Branch ${x.branch.branch} is in ${client.env.short(x.branch.root)}. Nothing was pushed.`] : []), ...x.elsewhere.map(e => `Some files come from ${e.repo}. Change them there: ${e.files.join(', ')}`)]);
       return 0;
     }
-    case 'leave': tell(await client.leave({clear: o.clear}), r => [r.left ? `This computer left ${r.left}.` : 'This computer was not connected.', ...(r.kept.length ? [`Kept because you edited them: ${r.kept.join(', ')}`] : [])]); return 0;
+    case 'leave': tell(await client.leave({clear: o.clear, wait: Number(o.wait ?? 60) * 1000}), r => [r.left ? `This computer left ${r.left}.` : 'This computer was not connected.', ...(r.kept.length ? [`Your edited copies are in ${client.env.short(client.folders.kept)}: ${r.kept.join(', ')}`] : []), ...(r.told ? [] : ['Kanboard could not be told. Sign this computer out there, under "My computers".'])]); return 0;
     case 'run': {
       const every = Math.max(60, Number(o.every ?? 900)) * 1000;
       let stop = false, wake = () => {};

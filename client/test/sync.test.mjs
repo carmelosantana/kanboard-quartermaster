@@ -393,6 +393,94 @@ test('leaving a board keeps what is installed unless told to clear', async t => 
   assert.equal(existsSync(join(c.home, '.codex/skills/orchard-prune')), false);
 });
 
+test('clearing tells Kanboard, and saves what was changed before it goes', async t => {
+  const board = await fakeBoard(t), c = await computer(board);
+  put(c.home, {'work/app/.git/info/exclude': 'mine\n', '.codex/skills/own/SKILL.md': skill('own')});
+  board.give('orchard', PACK);
+  board.give('harbour', {'skills/moor/SKILL.md': skill('moor')}, {id: 2, project: 7});
+  c.client.link(7, join(c.home, 'work/app'));
+  await c.client.sync();
+  writeFileSync(join(c.home, '.codex/skills/orchard-prune/SKILL.md'), 'My words');
+  const left = await c.client.leave({clear: true});
+  assert.deepEqual([left.kept, left.told, board.asked.at(-1)], [['orchard'], true, 'leave']);
+  assert.deepEqual(readdirSync(join(c.home, '.codex/skills')), ['own'], 'what was there before stays');
+  assert.equal(existsSync(join(c.home, 'work/app/.agents/skills/moor')), false);
+  assert.equal(get(c.home, 'work/app/.git/info/exclude'), 'mine\n');
+  const kept = join(c.home, '.local/share/quartermaster/kept'), [one] = readdirSync(kept);
+  assert.equal(get(kept, one, '1-orchard-prune/SKILL.md'), 'My words');
+  assert.deepEqual([c.client.status().packages, c.client.status().waiting.packages, leftovers(c.home)], [[], [], []]);
+});
+
+test('a computer can leave a board that is away or has forgotten it', async t => {
+  const board = await fakeBoard(t), c = await computer(board);
+  board.down = true;
+  assert.equal((await c.client.leave({clear: true})).told, false);
+  board.down = false;
+  await c.client.enrol({url: board.url, code: 'GOOD'});
+  board.token = 'qmd_new';
+  assert.deepEqual([(await c.client.leave({clear: true})).told, c.client.enrolled()], [true, false], 'it is off the list there already');
+});
+
+for (const clear of [true, false]) test(`nothing of one Kanboard is taken for another one's, ${clear ? 'cleared' : 'only left'}`, async t => {
+  const one = await fakeBoard(t), two = await fakeBoard(t), c = await computer(one);
+  mkdirSync(join(c.home, 'work/app'), {recursive: true});
+  one.give('orchard', PACK);
+  one.give('ladder', {'skills/climb/SKILL.md': skill('climb')}, {id: 3});
+  one.give('hedge', {'skills/clip/SKILL.md': skill('clip')}, {id: 4, project: 7});
+  c.client.link(7, join(c.home, 'work/app'));
+  await c.client.sync();
+  c.client.state.saveConfig({...c.client.state.config(), watch: [{folder: '~/work/secret', project: 7, only: [], commit: 'x'}]});
+  writeFileSync(join(c.home, '.codex/skills/orchard-prune/SKILL.md'), 'My words');
+  await c.client.leave({clear});
+  // The same numbers, and one of the same names, mean other packages and projects here.
+  two.give('harbour', {'skills/moor/SKILL.md': skill('moor')});
+  two.give('orchard', {'skills/prune/SKILL.md': skill('prune', 'Of the other one.')}, {id: 9});
+  two.give('beach', {'skills/dig/SKILL.md': skill('dig')}, {id: 5, project: 7});
+  await c.client.enrol({url: two.url, code: 'GOOD', name: 'Laptop'});
+  const r = await c.client.sync();
+  assert.deepEqual(r.packages.map(p => [p.name, p.state]), [['beach', 'unsupported'], ['harbour', 'current'], ['orchard', 'current']]);
+  assert.deepEqual(readdirSync(join(c.home, '.codex/skills')).sort(), ['harbour-moor', 'orchard-prune']);
+  assert.match(get(c.home, '.codex/skills/orchard-prune/SKILL.md'), /Of the other one/);
+  assert.equal(existsSync(join(c.home, 'work/app/.agents/skills/clip')), false, 'the folder was for a project of the first one');
+  assert.deepEqual([r.warnings, c.client.state.config().watch], [[], undefined], 'a watched checkout is not sent somewhere else');
+  const kept = join(c.home, '.local/share/quartermaster/kept');
+  assert.equal(get(kept, readdirSync(kept)[0], '1-orchard-prune/SKILL.md'), 'My words');
+  await assert.rejects(async () => c.client.edits('ladder'), /not installed/);
+});
+
+test('without an answer from the other Kanboard, what the first one gave stays', async t => {
+  const one = await fakeBoard(t), two = await fakeBoard(t), c = await computer(one);
+  one.give('orchard', PACK);
+  await c.client.sync();
+  await c.client.leave();
+  await c.client.enrol({url: two.url, code: 'GOOD'});
+  two.down = true;
+  await c.client.sync();
+  assert.ok(existsSync(join(c.home, '.codex/skills/orchard-prune')));
+});
+
+test('a computer that is connected again tells what it has at once', async t => {
+  const board = await fakeBoard(t), c = await computer(board);
+  board.give('orchard', PACK);
+  await c.client.sync();
+  await c.client.leave();
+  board.token = 'qmd_test';
+  board.reports.length = 0;
+  c.client.connect({url: board.url, token: board.token, user: 'tom', device_id: 2});
+  await c.client.sync();
+  assert.equal(board.reports.length, 1);
+});
+
+test('an address without Quartermaster is told apart from one that sends you on', async t => {
+  const board = await fakeBoard(t), c = await computer(board, {enrol: false});
+  const enrol = () => c.client.enrol({url: board.url, code: 'GOOD'});
+  board.sends = '/login';
+  await assert.rejects(enrol, /has no Quartermaster plugin at this address/);
+  board.sends = 'https://elsewhere.example/login';
+  await assert.rejects(enrol, /sends this computer on to elsewhere\.example/);
+  assert.equal(c.client.enrolled(), false);
+});
+
 test('status reads the disk and asks nobody', async t => {
   const board = await fakeBoard(t), c = await computer(board);
   board.give('orchard', PACK);

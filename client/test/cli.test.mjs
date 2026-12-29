@@ -27,6 +27,19 @@ test('from a code to installed skills on the command line', async t => {
   assert.ok(existsSync(join(c.home, '.codex/skills/orchard-prune')));
 });
 
+test('what connected a computer is remembered until it leaves', async t => {
+  const board = await fakeBoard(t), c = await computer(board, {enrol: false}), by = async () => JSON.parse((await cli(c.vars, 'status', '--json')).out).by;
+  assert.equal(await by(), '');
+  assert.equal((await cli(c.vars, 'enrol', board.url, 'GOOD', '--by', 'beige-code')).code, 0);
+  assert.equal(await by(), 'beige-code');
+  assert.match((await cli(c.vars, 'leave', '--clear')).out, /This computer left http/);
+  assert.equal(await by(), '');
+  board.token = 'qmd_test';
+  await cli(c.vars, 'enrol', board.url, 'GOOD');
+  board.down = true;
+  assert.match((await cli(c.vars, 'leave')).out, /could not be told.*My computers/);
+});
+
 test('the command refuses to run a test in the real home folder', async () => {
   const r = await cli({QM_TEST: '1', PATH: process.env.PATH}, 'status');
   assert.deepEqual([r.code, /real home folder/.test(r.err)], [2, true]);

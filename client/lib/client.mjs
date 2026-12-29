@@ -34,18 +34,21 @@ export class Client {
 
   enrolled() { const c = this.state.config(); return Boolean(c.token && c.url); }
 
-  /** With a one-time code from "My computers". */
-  async enrol({url, code, name = hostname()}) {
+  /** With a one-time code from "My computers". `by` is the program that asks, if it is not the person's own command line. */
+  async enrol({url, code, name = hostname(), by = ''}) {
     this.#free(url);
     const board = new Board({url});
     const got = await board.ask('enrol', {body: {code, name: String(name).slice(0, 80), client: VERSION, platform: this.platform()}});
-    return this.connect({url, token: got.token, user: got.user, device: name, device_id: got.device_id});
+    return this.connect({url, token: got.token, user: got.user, device: name, device_id: got.device_id, by});
   }
 
   /** With a token that Kanboard already gave, as Beige Code does it. */
-  connect({url, token, user = '', device = hostname(), device_id = 0}) {
+  connect({url, token, user = '', device = hostname(), device_id = 0, by = ''}) {
     this.#free(url, user);
-    this.state.saveConfig({...this.state.config(), url: address(url), token, user, device, device_id, signed_out: undefined});
+    const {checkouts, watch, ...rest} = this.state.config(), {board} = this.state.lock();
+    // The numbers of projects are another Kanboard's own, and what this computer sent to one is not for the other.
+    const same = !board || board === address(url) ? {checkouts, watch} : {};
+    this.state.saveConfig({...rest, ...same, url: address(url), token, user, device, device_id, by: by || undefined, signed_out: undefined});
     return {url: address(url), user, device};
   }
 
@@ -54,23 +57,37 @@ export class Client {
     if (c.token && (c.url !== address(url) || (user && c.user && c.user !== user))) throw new Error(`This computer already belongs to ${c.user} on ${c.url}. Run "quartermaster leave" there first.`);
   }
 
-  /** Forgets the board. What is installed stays unless clear is set. */
-  async leave({clear = false} = {}) {
+  /**
+   * Forgets the board and asks it to forget this computer. What is installed stays unless clear is set.
+   * @returns {Promise<object>} {left, kept: packages of which an edited copy was saved, folder: where, told: whether the board knows}
+   */
+  async leave({clear = false, wait = 0} = {}) {
     return this.state.alone(async () => {
       await this.#recover();
-      const lock = this.state.lock();
-      const kept = [];
-      if (clear) {
-        const ctx = this.#context(lock);
-        for (const key of Object.keys(lock.packages)) (await this.#drop(ctx, lock, key)) || kept.push(lock.packages[key].name);
-        await this.#shelf(lock);
-      }
-      const {token, url, user, device, device_id, ...rest} = this.state.config();
-      this.state.saveConfig(rest);
-      if (Object.keys(lock.packages).length === 0) lock.set = {number: 0, hash: ''}; else lock.set = {...lock.set, number: 0, hash: ''};
+      const lock = this.state.lock(), config = this.state.config();
+      const kept = clear ? await this.#clear(lock) : [];
+      if (clear) excludes(lock, {}, this.env);
+      let told = true;
+      if (config.token) try { await new Board(config).ask('leave', {body: {}}); } catch (e) { told = e instanceof Refused && e.status === 401; }
+      const {token, url, user, device, device_id, by, signed_out, checkouts, watch, ...rest} = config;
+      this.state.saveConfig(clear ? rest : {...rest, checkouts, watch});
+      lock.set = {number: 0, hash: ''};
       this.state.saveLock(lock);
-      return {left: url ?? '', kept};
-    });
+      return {left: url ?? '', kept, folder: this.env.short(this.folders.kept), told};
+    }, {wait});
+  }
+
+  /** Takes everything off this computer that the board gave it. Edited copies are saved first. */
+  async #clear(lock) {
+    const ctx = this.#context(lock), kept = [];
+    for (const key of Object.keys(lock.packages)) {
+      const {name} = lock.packages[key], {edited} = this.inspect(lock.packages[key]);
+      if (edited.length) { this.#keep(lock.packages[key], edited); kept.push(name); }
+      await this.#drop(ctx, lock, key, true);
+    }
+    await this.#shelf(lock);
+    for (const its of ['allowed', 'here', 'board']) delete lock[its];
+    return kept;
   }
 
   /** Says where the checkouts of a project lie on this computer. Its packages go there on the next run. */
@@ -188,6 +205,11 @@ export class Client {
         if (e instanceof Refused && e.status === 401) this.state.saveConfig({...this.state.config(), signed_out: true});
         if (!(e instanceof Away)) throw e;
         away = e.message;
+      }
+      if (!away) {
+        // The packages of another Kanboard have the same numbers, so none of them may be taken for one of this one.
+        if (lock.board && lock.board !== config.url) await this.#clear(lock);
+        lock.board = config.url;
       }
       const ctx = this.#context(lock);
       const failed = new Map();
@@ -507,12 +529,12 @@ export class Client {
     Object.assign(row, {tree: record.tree, converter: CONVERTER});
   }
 
-  /** Takes a package off this computer. Answers false when an edited copy stays. */
-  async #drop(ctx, lock, key) {
+  /** Takes a package off this computer. Answers false when an edited copy stays, unless even that goes. */
+  async #drop(ctx, lock, key, all = false) {
     const record = lock.packages[key];
     const {edited, gone} = this.inspect(record);
     record.edited = edited;
-    if (edited.length) { record.leaving = true; this.state.saveLock(lock); return false; }
+    if (edited.length && !all) { record.leaving = true; this.state.saveLock(lock); return false; }
     // The agents let go of it first, while the folder they read it from is still there.
     const pkg = {key, name: record.name, project: record.project, projectName: record.projectName, agents: record.agents ?? {}, tree: record.tree, version: record.version, files: new Map(record.list.map(([path, x, , hash]) => [path, {bytes: this.#maybe(hash), x: Boolean(x)}]))};
     for (const place of places({...ctx, agents: detect(this.env, {})}, pkg)) if (place.tool && record.places[place.id]?.ours && !record.places[place.id].removed) {
@@ -588,7 +610,7 @@ export class Client {
 
   async #send(board, lock, report) {
     const body = {...report, packages: report.packages.map(({name, version, project, ...p}) => p)};
-    const hash = sha(JSON.stringify(body));
+    const {url, device_id} = this.state.config(), hash = sha(JSON.stringify([url, device_id, body]));
     if (lock.told?.hash === hash && Date.now() - Date.parse(lock.told.at) < 86400000) return '';
     try { await board.ask('report', {body}); lock.told = {hash, at: new Date().toISOString()}; return ''; } catch (e) { if (e instanceof Away || e instanceof Refused) return `The report did not get through: ${e.message}`; throw e; }
   }
@@ -610,7 +632,7 @@ export class Client {
     const lock = this.state.lock(), config = this.state.config(), ctx = this.#context(lock);
     for (const p of Object.values(lock.packages)) p.edited = this.inspect(p).edited;
     const report = this.#report(ctx, lock, new Map(Object.entries(lock.packages).flatMap(([k, p]) => { const bad = Object.values(p.places).find(x => x.failed); return bad ? [[k, bad.failed]] : []; })));
-    return {enrolled: Boolean(config.token), signed_out: config.signed_out === true, url: config.url ?? '', user: config.user ?? '', device: config.device ?? '', told_at: lock.told?.at ?? '', asked_at: lock.set.at ?? '', unfinished: this.state.journal() !== null, ...report, waiting: this.waiting(lock)};
+    return {enrolled: Boolean(config.token), signed_out: config.signed_out === true, url: config.url ?? '', user: config.user ?? '', device: config.device ?? '', by: config.by ?? '', told_at: lock.told?.at ?? '', asked_at: lock.set.at ?? '', unfinished: this.state.journal() !== null, ...report, waiting: this.waiting(lock)};
   }
 
   /** The edits of one package on this computer, in the package's own words. */
