@@ -21,7 +21,7 @@ if (mode === 'host') {
 } else await inside();
 
 async function inside() {
-  const {computer, fakeBoard, get, put, skill} = await import('../../client/test/kit.mjs');
+  const {computer, fakeBoard, get, put, skill} = await import('../client/kit.mjs');
   const ends = [], board = await fakeBoard({after: f => ends.push(f)});
   const pack = (n, names = ['prune', 'graft']) => Object.fromEntries([...names.map(s => [`skills/${s}/SKILL.md`, skill(s, `v${n}`)]), ['x.sh', `echo ${n}`]]);
   const start = async home => {

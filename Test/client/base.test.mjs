@@ -3,10 +3,10 @@ import {existsSync, mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFile
 import {homedir, tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
-import {address} from '../lib/board.mjs';
-import {Env} from '../lib/env.mjs';
-import {checkPaths, differences, listOf, readTree, treeHash, writeTree} from '../lib/files.mjs';
-import {Busy, State} from '../lib/state.mjs';
+import {address} from '../../client/lib/board.mjs';
+import {Env} from '../../client/lib/env.mjs';
+import {checkPaths, differences, listOf, readTree, treeHash, writeTree} from '../../client/lib/files.mjs';
+import {Busy, State} from '../../client/lib/state.mjs';
 
 const temp = () => mkdtempSync(join(tmpdir(), 'qm-'));
 

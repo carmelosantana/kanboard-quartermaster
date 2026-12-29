@@ -45,8 +45,8 @@ check('a second sync changes nothing', second.changed.length === 0 && second.tra
 const have = first.packages;
 await verify('');
 
-// A change in each kind of package: flat, native in Codex, with hooks, with a server, and the one that stays out of Claude Code.
-const touched = ['www', 'swarm', 'powerup', 'wp-harness', 'claude'];
+// A change in five packages. TOUCH names the ones to take, best one of each kind: flat, native in Codex, with hooks, with a server.
+const touched = process.env.TOUCH?.split(',') ?? [...new Set(skills.map(([p]) => p))].slice(0, 5);
 for (const p of touched) { const s = skills.find(x => x[0] === p)[1], at = join(source, 'plugins', p, 'skills', s, 'SKILL.md'); writeFileSync(at, readFileSync(at, 'utf8').trimEnd() + `\n\nChanged for the test ${Date.now()}.\n`); }
 await git(source, 'commit', '-qam', 'Change five');
 const more = await sender.json('push', source);

@@ -3,9 +3,9 @@ import {execFileSync} from 'node:child_process';
 import {chmodSync, symlinkSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import test from 'node:test';
-import {Env} from '../lib/env.mjs';
-import {treeHash} from '../lib/files.mjs';
-import {branch, filesAt, packagesAt, push, repoName, repository, shape, treeAt} from '../lib/git.mjs';
+import {Env} from '../../client/lib/env.mjs';
+import {treeHash} from '../../client/lib/files.mjs';
+import {branch, filesAt, packagesAt, push, repoName, repository, shape, treeAt} from '../../client/lib/git.mjs';
 import {put, skill, temp} from './kit.mjs';
 
 const home = temp(), env = new Env({env: {QM_TEST: '1', HOME: home, PATH: process.env.PATH}});

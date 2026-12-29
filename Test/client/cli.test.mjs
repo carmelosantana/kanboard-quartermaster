@@ -6,7 +6,7 @@ import test from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {computer, fakeBoard, get, put, skill, temp} from './kit.mjs';
 
-const file = fileURLToPath(new URL('../quartermaster.mjs', import.meta.url));
+const file = fileURLToPath(new URL('../../client/quartermaster.mjs', import.meta.url));
 export const cli = (vars, ...args) => new Promise(done => execFile(process.execPath, [file, ...args], {env: vars}, (e, out, err) => done({code: e?.code ?? 0, signal: e?.signal, out, err})));
 
 test('from a code to installed skills on the command line', async t => {
@@ -66,7 +66,7 @@ test('check sees every copy, whoever made it, and changes nothing', async () => 
 });
 
 test('the client names the page of Kanboard as Kanboard does', () => {
-  const said = ['../quartermaster.mjs', '../lib/client.mjs'].map(f => readFileSync(new URL(f, import.meta.url), 'utf8')).join('\n');
+  const said = ['../../client/quartermaster.mjs', '../../client/lib/client.mjs'].map(f => readFileSync(new URL(f, import.meta.url), 'utf8')).join('\n');
   assert.doesNotMatch(said, /My devices/);
   assert.match(said, /My computers/);
 });

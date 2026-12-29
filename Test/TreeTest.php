@@ -21,7 +21,7 @@ final class TreeTest extends TestCase
         $this->assertNotSame($tree->hash, Tree::of(['Z.md' => ['', false], 'b.md' => ['two', false], 'a/x.sh' => ["#!/bin/sh\n", false]])->hash, 'the executable bit counts');
     }
 
-    /** The client computes the same number. client/test/tree.test.mjs holds the same tree and hash. */
+    /** The client computes the same number. Test/client/base.test.mjs holds the same tree and hash. */
     public function testTheHashTheClientComputesToo(): void
     {
         $tree = Tree::of(['skills/é/SKILL.md' => ["---\nname: é\n---\n", false], 'skills/zz/run' => ["#!/bin/sh\necho hi\n", true], 'README.md' => ["hi\n", false], "skills/\u{1F600}.md" => ['x', false], "skills/\u{FFE0}.md" => ['y', false]]);

@@ -3,7 +3,7 @@ import fs, {appendFileSync, cpSync, existsSync, mkdirSync, readdirSync, rmSync, 
 import {syncBuiltinESMExports} from 'node:module';
 import {join} from 'node:path';
 import test from 'node:test';
-import {readTree, treeHash} from '../lib/files.mjs';
+import {readTree, treeHash} from '../../client/lib/files.mjs';
 import {computer, fakeBoard, get, put, skill, temp} from './kit.mjs';
 
 const market = (c, ...path) => join(c.home, '.local/share/quartermaster/market/plugins', ...path);

@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import {existsSync, mkdirSync, symlinkSync} from 'node:fs';
 import {join} from 'node:path';
 import test from 'node:test';
-import {readTree, treeHash} from '../lib/files.mjs';
-import {timer} from '../lib/timer.mjs';
+import {readTree, treeHash} from '../../client/lib/files.mjs';
+import {timer} from '../../client/lib/timer.mjs';
 import {computer, fakeBoard, get, put, skill} from './kit.mjs';
 
 const PACK = {'skills/prune/SKILL.md': skill('prune', 'Run ${CLAUDE_PLUGIN_ROOT}/x.sh'), 'skills/graft/SKILL.md': skill('graft'), 'x.sh': 'echo'};

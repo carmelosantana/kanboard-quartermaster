@@ -113,7 +113,7 @@ The JSON-RPC API has the same under names such as `getQuartermasterPackages`.
 ## Develop
 
 ```sh
-cd client && node --test 'test/*.test.mjs'                      # the client, on folders of its own
+node --test 'Test/client/*.test.mjs'                            # the client, on folders of its own
 docker compose -f Test/e2e/docker-compose.yml up -d --wait      # a throwaway Kanboard on 127.0.0.1:18431
 node Test/e2e/whole.mjs                                         # two people, an agent and three computers
 MARKETPLACE=<copy of a marketplace> node Test/e2e/marketplace.mjs   # and takeover.mjs

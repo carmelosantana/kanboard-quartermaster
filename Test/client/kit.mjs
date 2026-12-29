@@ -4,9 +4,9 @@ import {createServer} from 'node:http';
 import {chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
-import {Client} from '../lib/client.mjs';
-import {Env} from '../lib/env.mjs';
-import {listOf, listHash, sha} from '../lib/files.mjs';
+import {Client} from '../../client/lib/client.mjs';
+import {Env} from '../../client/lib/env.mjs';
+import {listOf, listHash, sha} from '../../client/lib/files.mjs';
 
 export const temp = (name = 'home') => mkdtempSync(join(tmpdir(), `qm-${name}-`));
 export const skill = (name, text = 'Do it well.', front = '') => `---\nname: ${name}\ndescription: How to ${name}.\n${front}---\n${text}\n`;
