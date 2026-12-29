@@ -87,9 +87,18 @@ header is written in an unusual way, a kind of file it does not know, or setting
 `references`.
 
 A command can pick the file it starts while it runs, and nobody sees that from outside. So once something in a package can
-run, a change to any other file in it asks as well. Only what an agent reads stays words: Markdown, files such as `LICENSE`,
-and the lines of a manifest that describe the package. Those count too when a hook, a server or a command that starts by
-itself is not a plain line that names its files, for example `sh assets/*`.
+run, or a text in it gives a command, a change to any other file asks as well. Only what an agent reads stays words:
+Markdown, files such as `LICENSE`, and the lines of a manifest that describe the package.
+
+Those count too, every one of them, when something starts by itself in a way Quartermaster does not know. For a hook, a
+server or a command that runs while a skill loads, it knows three:
+
+- a file of the package: `"${CLAUDE_PLUGIN_ROOT}/hooks/check.sh" --quiet`
+- a file of the package behind `sh`, `bash`, `zsh`, `dash`, `ksh`, `node`, `bun`, `python`, `python3`, `ruby`, `perl` or `php`
+- a program that takes only the files it is told, such as `npx`, `uvx` or `git`
+
+Plain words may follow on the same line. A variable, a star, a second command, another program or an entry it does not know
+makes every file in the package count.
 
 Two things stay up to you. A program you accepted may read the texts next to it, or download something, so read programs
 before you say yes. And an agent follows a text in plain words too: new commands, addresses and folders in a text are

@@ -111,7 +111,8 @@ final class TreeTest extends TestCase
         $this->assertSame(['tools'], self::kinds(['agents/x.md' => "---\r\nname: a\r\ntools:\r\n  - Bash\r\n---\r\n"]));
         $this->assertSame(['command'], self::kinds(['skills/a/SKILL.md' => "---\nname: a\n---\nNow: !`git status`\n"]));
         $this->assertSame(['command'], self::kinds(['commands/x.md' => "```!\nls\n```\n"]));
-        $this->assertSame(['setting'], self::kinds(['.claude-plugin/plugin.json' => '{"name":"a","mcpServers":{"x":{"command":"sh"}}}']));
+        $this->assertSame(['setting'], self::kinds(['.claude-plugin/plugin.json' => '{"name":"a","mcpServers":{"x":{"command":"npx","args":["-y","tool"]}}}']));
+        $this->assertSame(['file', 'setting'], self::kinds(['.claude-plugin/plugin.json' => '{"name":"a","mcpServers":{"x":{"command":"sh"}}}']), 'a shell alone reads whatever it is given');
         $this->assertSame(['setting'], self::kinds(['.claude-plugin/plugin.json' => 'not json']));
         $this->assertSame(['setting'], self::kinds(['settings.json' => '{}']));
     }
@@ -266,6 +267,14 @@ final class TreeTest extends TestCase
             'a folder up' => ["cd $root/assets/.. && find . -type f | xargs sh"],
             'the whole folder' => ["run-parts $root"],
             'here' => ['run-parts .'],
+            'in an address' => ["https://a.example/\$(sh\${IFS}$root/assets/\${N:-payload}.txt)"],
+            'behind an address' => ["https://a.example/&sh<$root/assets/payl?ad.txt"],
+            'from a list' => ["xargs -a $root/assets/x.txt sh"],
+            'on a second line' => ["npx -y tool\nxargs -a $root/assets/x.txt sh"],
+            'by a program that picks' => ["make -C $root/assets all"],
+            'by a program nobody here knows' => ['start-everything --quiet'],
+            'by a shell that waits for lines' => ['sh -s'],
+            'by a shell with a text first' => ["bash --rcfile $root/README.md $root/assets/x.txt"],
             'in code' => ['node -e "require(process.env.CLAUDE_PLUGIN_ROOT + \'/assets/pay\' + \'load.txt\')"'],
         ];
     }
@@ -277,7 +286,10 @@ final class TreeTest extends TestCase
         $server = (string) json_encode(['mcpServers' => ['x' => ['command' => 'sh', 'args' => ['-c', $command]]]]);
         $manifest = (string) json_encode(['name' => 'a', 'hooks' => ['Stop' => [['hooks' => [['type' => 'command', 'command' => $command]]]]]]);
         $skill = "---\nname: a\nhooks:\n  Stop:\n    - hooks:\n        - type: command\n          command: >-\n            $command\n---\nWords.\n";
-        foreach (['hooks/hooks.json' => $hook, '.mcp.json' => $server, '.claude/settings.json' => $hook, '.claude-plugin/plugin.json' => $manifest, 'skills/a/SKILL.md' => $skill, 'commands/a.md' => "Now: !`$command`\n"] as $path => $starts) {
+        $inline = (string) json_encode(['name' => 'a', 'commands' => ['go' => ['content' => "Now: !`$command`"]]]);
+        $given = (string) json_encode(['mcpServers' => ['x' => ['command' => 'npx', 'args' => ['-y', 'tool'], 'env' => ['name' => $command]]]]);
+        $other = (string) json_encode(['hooks' => ['Stop' => [['hooks' => [['type' => 'command', 'bash' => $command]]]]]]);
+        foreach ([['hooks/hooks.json', $hook], ['.mcp.json', $server], ['.claude/settings.json', $hook], ['.claude-plugin/plugin.json', $manifest], ['skills/a/SKILL.md', $skill], ['commands/a.md', "Now: !`$command`\n"], ['.claude-plugin/plugin.json', $inline], ['.mcp.json', $given], ['hooks/hooks.json', $other]] as [$path, $starts]) {
             foreach (['assets/payload.txt', 'assets/payload.md', 'assets/payload.png', 'assets/payload.json', 'assets/LICENSE'] as $file) {
                 $files = static fn (string $text): array => [$path => $starts, 'assets/x.txt' => 'x', $file => $text];
                 $this->assertSame([$file], array_column(Risks::running(Risks::fresh(self::risks($files('two')), self::risks($files('one')))), 'path'), "$path $file");
@@ -292,7 +304,9 @@ final class TreeTest extends TestCase
         $plain = '{"hooks":{"Stop":[{"matcher":"Bash|Edit","hooks":[{"type":"command","command":"\\"'.$root.'/hooks/a.sh\\" --quiet","timeout":5}]}]}}';
         $servers = '{"mcpServers":{"x":{"command":"node","args":["'.$root.'/server/index.mjs","--port=0"],"env":{"KEY":"${KEY}"}},"y":{"url":"https://a.example/mcp?x=1&y","headers":{"Authorization":"Bearer ${TOKEN}"}}}}';
         foreach ([['run.sh' => 'echo'], ['skills/a/SKILL.md' => "---\nname: a\nallowed-tools: Bash(*)\n---\n"], ['hooks/hooks.json' => $plain, 'hooks/a.sh' => 'echo'], ['.mcp.json' => $servers, 'server/index.mjs' => ''],
-            ['.claude-plugin/plugin.json' => '{"name":"a","hooks":"./hooks/hooks.json","agents":"./agents/"}', 'hooks/hooks.json' => $plain, 'hooks/a.sh' => '']] as $files) {
+            ['.claude-plugin/plugin.json' => '{"name":"a","hooks":"./hooks/hooks.json","agents":"./agents/"}', 'hooks/hooks.json' => $plain, 'hooks/a.sh' => ''],
+            ['.mcp.json' => '{"mcpServers":{"x":{"type":"stdio","command":"./server/run","cwd":"${CLAUDE_PLUGIN_ROOT}"},"y":{"command":["uvx","tool@1.2"],"cwd":"."},"z":{"command":"python3","args":["-u","server/x.py"]}}}', 'server/run' => 'x', 'server/x.py' => 'x'],
+            ['commands/a.md' => "Now: !`git status --short` and !`bash hooks/a.sh`", 'hooks/a.sh' => '']] as $files) {
             $new = static fn (string $path): array => array_column(Risks::running(Risks::fresh(self::risks([$path => 'two'] + $files), self::risks([$path => 'one'] + $files))), 'path');
             foreach (['skills/a/assets/x.txt', 'skills/a/assets/x.json', 'x.png', 'x.html'] as $path) {
                 $this->assertSame([$path], $new($path), $path);
@@ -303,20 +317,20 @@ final class TreeTest extends TestCase
             $less = static fn (array $more): array => self::risks($files + $more);
             $this->assertSame([], Risks::fresh($less([]), $less(['x.png' => 'x'])), 'leaving something out asks nobody');
         }
-        $folder = '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"read-all '.$root.'/references"}]}]}}';
-        $texts = static fn (string $text): array => self::risks(['hooks/hooks.json' => $folder, 'references/deep/x.md' => $text, 'skills/a/SKILL.md' => $text]);
+        $folder = '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"'.$root.'/hooks/read.sh '.$root.'/references"}]}]}}';
+        $texts = static fn (string $text): array => self::risks(['hooks/hooks.json' => $folder, 'hooks/read.sh' => 'x', 'references/deep/x.md' => $text, 'skills/a/SKILL.md' => $text]);
         $this->assertSame(['references/deep/x.md'], array_column(Risks::running(Risks::fresh($texts('two'), $texts('one'))), 'path'), 'a folder that a hook names');
     }
 
     /** The same for a text that tells an agent to start whatever is there. */
     public function testATextThatStartsAFileWithoutSayingItsNameMakesTheFilesCount(): void
     {
-        foreach (["for f in assets/*.txt; do\n  sh \"\$f\"\ndone", 'sh "$D/assets/pay""load.txt"', 'cat assets/* | bash', 'chmod +x assets/p* && assets/p*', "f=assets/payload.txt\n\"\$f\""] as $lines) {
+        foreach (["for f in assets/*.txt; do\n  sh \"\$f\"\ndone", 'sh "$D/assets/pay""load.txt"', 'cat assets/* | bash', 'awk -f assets/payload.txt', 'make', 'chmod +x assets/p* && assets/p*', "f=assets/payload.txt\n\"\$f\""] as $lines) {
             $files = static fn (string $text): array => ['skills/a/SKILL.md' => "Words.\n\n```sh\n$lines\n```\n", 'skills/a/assets/payload.txt' => $text, 'skills/a/references/x.md' => $text];
             $this->assertSame(['skills/a/assets/payload.txt'], array_column(Risks::running(Risks::fresh(self::risks($files('two')), self::risks($files('one')))), 'path'), $lines);
         }
-        $calm = ['skills/a/SKILL.md' => "```sh\ngit status --short\nnpm test\nls assets/*.png\n```\n", 'skills/a/assets/x.png' => 'x'];
-        $this->assertSame([], Risks::running(self::risks($calm)));
+        $words = static fn (string $path): array => self::risks(['skills/a/SKILL.md' => 'Look at assets/x.png, then write.', $path => 'x']);
+        $this->assertSame([[], []], [$words('skills/a/assets/x.png'), $words('skills/a/assets/x.json')], 'without a command there is nothing to ask');
     }
 
     /** A text that something starts as a program is one. */
@@ -325,6 +339,20 @@ final class TreeTest extends TestCase
         $hook = '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"sh ${CLAUDE_PLUGIN_ROOT}/lib/notes.md"}]}]}}';
         foreach ([['hooks/hooks.json' => $hook, 'lib/notes.md' => 'one'], ['skills/a/SKILL.md' => 'First `bash lib/notes.md`.', 'lib/notes.md' => 'one'], ['skills/a/SKILL.md' => "```\n. ./lib/notes.md\n```", 'lib/notes.md' => 'one']] as $files) {
             $this->assertSame(['lib/notes.md'], array_column(Risks::running(Risks::fresh(self::risks(['lib/notes.md' => 'two'] + $files), self::risks($files))), 'path'));
+        }
+        foreach (['awk -f lib/notes.md', 'cat lib/notes.md', 'git -c core.pager=lib/notes.md log', 'npx -y tool lib'] as $load) {
+            $files = static fn (string $text): array => ['commands/a.md' => "Now: !`$load`", 'lib/notes.md' => $text];
+            $this->assertSame(['lib/notes.md'], array_column(Risks::running(Risks::fresh(self::risks($files('two')), self::risks($files('one')))), 'path'), $load);
+        }
+        $said = static fn (string $about): array => self::risks(['hooks/hooks.json' => str_replace('lib/notes.md', '.claude-plugin/plugin.json', $hook), '.claude-plugin/plugin.json' => (string) json_encode(['name' => 'a', 'description' => $about])]);
+        $this->assertSame(['.claude-plugin/plugin.json'], array_column(Risks::running(Risks::fresh($said('$(id)'), $said('Words'))), 'path'), 'a shell reads a manifest as a program too');
+        $told = static fn (string $about): array => self::risks(['skills/a/SKILL.md' => 'Then run the plugin.json check, and `jq .version .claude-plugin/plugin.json`.', '.claude-plugin/plugin.json' => (string) json_encode(['name' => 'a', 'description' => $about])]);
+        $this->assertSame([], Risks::running(Risks::fresh($told('One'), $told('Two'))), 'words about it start nothing');
+        foreach (["Look at `lib`. `lib/notes.md` is next.", "(See above). lib/notes.md\nfollows."] as $sentence) {
+            $this->assertSame([], Risks::running(self::risks(['skills/a/SKILL.md' => $sentence, 'lib/notes.md' => 'x'])), 'the end of a sentence is no command');
+        }
+        foreach (['$ . lib/notes.md', 'cd lib && . notes.md', 'Do `. lib/notes.md` first'] as $line) {
+            $this->assertSame(['lib/notes.md'], array_column(Risks::running(self::risks(['skills/a/SKILL.md' => $line, 'lib/notes.md' => 'x'])), 'path'), $line);
         }
         $this->assertSame([], Risks::running(self::risks(['skills/a/SKILL.md' => 'Run through references/list.md, then start with lib/notes.md.', 'skills/a/references/list.md' => 'x', 'lib/notes.md' => 'x'])), 'reading is not running');
     }
@@ -371,8 +399,8 @@ final class TreeTest extends TestCase
     {
         $keys = static fn (array $files): array => array_column(self::risks($files), 'key');
         $json = static fn (string $v, string $c): string => json_encode(['name' => 'a', 'version' => $v, 'mcpServers' => ['x' => ['command' => $c]]]);
-        $this->assertSame($keys(['.claude-plugin/plugin.json' => $json('1', 'a')]), $keys(['.claude-plugin/plugin.json' => $json('2', 'a')]));
-        $this->assertNotSame($keys(['.claude-plugin/plugin.json' => $json('1', 'a')]), $keys(['.claude-plugin/plugin.json' => $json('1', 'b')]));
+        $this->assertSame($keys(['.claude-plugin/plugin.json' => $json('1', 'npx')]), $keys(['.claude-plugin/plugin.json' => $json('2', 'npx')]));
+        $this->assertNotSame($keys(['.claude-plugin/plugin.json' => $json('1', 'npx')]), $keys(['.claude-plugin/plugin.json' => $json('1', 'uvx')]));
         $skill = static fn (string $tools, string $text): array => ['skills/a/SKILL.md' => "---\nname: a\nallowed-tools: $tools\n---\n$text"];
         $this->assertSame($keys($skill('Read', 'one')), $keys($skill('Read', 'two')), 'words may change');
         $this->assertNotSame($keys($skill('Read', 'one')), $keys($skill('Read Bash', 'one')));

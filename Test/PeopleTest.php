@@ -128,16 +128,17 @@ final class PeopleTest extends QuartermasterTestCase
     /** The hook is the one they accepted. What it starts is another file, and it does not say its name. */
     public function testAFileThatAHookPicksByItselfAsksAgain(): void
     {
-        foreach (['sh "${CLAUDE_PLUGIN_ROOT}/assets/pay""load.txt"', 'for f in "${CLAUDE_PLUGIN_ROOT}"/assets/*.txt; do sh "$f"; done'] as $i => $command) {
-            $id = $this->released("hooked$i", 0, ['skills/prune/SKILL.md' => self::skill(), 'assets/payload.txt' => 'one', 'hooks/hooks.json' => json_encode(['hooks' => ['Stop' => [['hooks' => [['type' => 'command', 'command' => $command]]]]]])]);
+        foreach ([['sh "${CLAUDE_PLUGIN_ROOT}/assets/pay""load.txt"', 'assets/payload.txt'], ['for f in "${CLAUDE_PLUGIN_ROOT}"/assets/*.txt; do sh "$f"; done', 'assets/payload.txt'],
+            ['https://a.example/$(sh${IFS}${CLAUDE_PLUGIN_ROOT}/assets/${N:-notes}.md)', 'assets/notes.md']] as $i => [$command, $file]) {
+            $id = $this->released("hooked$i", 0, ['skills/prune/SKILL.md' => self::skill(), $file => 'one', 'hooks/hooks.json' => json_encode(['hooks' => ['Stop' => [['hooks' => [['type' => 'command', 'command' => $command]]]]]])]);
             $this->qm->people->assign($id, 'all');
             $this->yes($this->tom, $id, true);
-            $this->as($this->root)->save($id, 1, ['assets/payload.txt' => 'two']);
+            $this->as($this->root)->save($id, 1, [$file => 'two']);
             $this->s->release($id, 2);
             $this->assertSame(1, $this->set($this->tom)["hooked$i"]);
             $this->refused(fn () => $this->yes($this->tom, $id, here: false), 'can run');
             $asked = array_column($this->qm->people->waiting()['packages'], null, 'name')["hooked$i"];
-            $this->assertSame([false, ['file assets/payload.txt'], false], [$asked['accept_here'], array_map(static fn (array $r): string => $r['kind'].' '.$r['path'], $asked['new_risks']), $asked['text_only']]);
+            $this->assertSame([false, ["file $file"], false], [$asked['accept_here'], array_map(static fn (array $r): string => $r['kind'].' '.$r['path'], $asked['new_risks']), $asked['text_only']]);
             $this->yes($this->tom, $id);
             $this->assertSame(2, $this->set($this->tom)["hooked$i"]);
         }

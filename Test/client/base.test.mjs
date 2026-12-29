@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {existsSync, mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFileSync} from 'node:fs';
-import {homedir, tmpdir} from 'node:os';
+import {homedir, tmpdir, userInfo} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
 import {address} from '../../client/lib/board.mjs';
@@ -11,11 +11,12 @@ import {Busy, State} from '../../client/lib/state.mjs';
 const temp = () => mkdtempSync(join(tmpdir(), 'qm-'));
 
 test('a test never runs in the real home folder', () => {
-  assert.throws(() => new Env({env: {NODE_TEST_CONTEXT: 'x', HOME: homedir()}}), /real home folder/);
-  assert.throws(() => new Env({env: {QM_TEST: '1'}}), /real home folder/);
+  const real = userInfo().homedir;
+  assert.throws(() => new Env({env: {NODE_TEST_CONTEXT: 'x', HOME: real}}), /real home folder/);
+  assert.throws(() => new Env({env: {QM_TEST: '1'}, realHome: homedir()}), /real home folder/);
   const home = temp();
-  assert.throws(() => new Env({env: {QM_TEST: '1', HOME: home, CODEX_HOME: join(homedir(), '.codex')}}), /CODEX_HOME lies outside/);
-  symlinkSync(homedir(), join(home, 'way-out'));
+  assert.throws(() => new Env({env: {QM_TEST: '1', HOME: home, CODEX_HOME: join(real, '.codex')}}), /CODEX_HOME lies outside/);
+  symlinkSync(real, join(home, 'way-out'));
   assert.throws(() => new Env({env: {QM_TEST: '1', HOME: home, CLAUDE_CONFIG_DIR: join(home, 'way-out', '.claude')}}), /outside/);
   assert.equal(new Env({env: {QM_TEST: '1', HOME: home}}).data, join(home, '.local/share/quartermaster'));
 });

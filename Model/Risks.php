@@ -11,8 +11,9 @@ use RuntimeException;
  * or a text that is not plainly harmless counts as something that can run.
  *
  * A command can choose the file it starts while it runs, so no list of names is ever whole. That is why every other
- * file of a package counts as well, once something in it can run. Only the texts an agent reads stay words, and also
- * they count when something that starts by itself is not a plain line that says which files it takes.
+ * file of a package counts as well, once something in it can run or a text gives a command. Only the texts an agent
+ * reads stay words. When something starts by itself, they stay words only if it has one of the few shapes that say which
+ * file starts: see shaped(). Nothing here tries to find out what any other line would do.
  */
 final class Risks
 {
@@ -52,12 +53,15 @@ final class Risks
     /** Manifest entries that name folders with texts for the agent. */
     private const LISTS = ['agents', 'commands', 'outputStyles'];
     /** Entries of a file with hooks or servers that start nothing. */
-    private const SAID = ['$schema', 'name', 'title', 'type', 'matcher', 'description', 'statusMessage'];
-    /** Where an agent says a folder is. */
-    private const ROOTS = 'CLAUDE_PLUGIN_ROOT|PLUGIN_ROOT|extensionPath|CLAUDE_PROJECT_DIR|HOME';
-    private const STARTERS = '(?:\.|source|eval|exec|(?:ba|z|da|k|fi)?sh|python3?|node|deno|bun|ruby|perl|php|make|xargs|parallel|chmod|osascript|pwsh|powershell)';
-    /** Code blocks in these are lines for a shell. In any other language they are a program. */
-    private const SHELLS = ['', 'sh', 'bash', 'zsh', 'shell', 'console', 'terminal', 'shell-session', 'fish', 'dotenv', 'env'];
+    private const SAID = ['$schema', 'name', 'title', 'type', 'transport', 'matcher', 'if', 'description', 'statusMessage'];
+    private const ADDRESSES = ['url', 'serverUrl', 'httpUrl'];
+    /** Where an agent says the package is, and other folders it knows. */
+    private const HERE = 'CLAUDE_PLUGIN_ROOT|PLUGIN_ROOT|extensionPath';
+    private const WORD = '(?:\$(?:\{(?:'.self::HERE.'|CLAUDE_PROJECT_DIR|HOME)\}|(?:'.self::HERE.'|CLAUDE_PROJECT_DIR|HOME))/)?[\w@%+=:,./-]*[\w@%+=:,-]/?';
+    /** Programs that run the file that is named behind them. */
+    private const READERS = ['sh', 'bash', 'zsh', 'dash', 'ksh', 'node', 'bun', 'python', 'python3', 'ruby', 'perl', 'php'];
+    /** Programs that start no file of a package unless it is named. What they fetch is another matter, for the person who decides. */
+    private const OTHERS = ['npx', 'bunx', 'uvx', 'pipx', 'git', 'gh', 'ls', 'cat', 'head', 'tail', 'wc', 'pwd', 'date', 'echo', 'which', 'jq'];
     private const TOOLS = ['allowed-tools', 'allowed_tools', 'allowedtools', 'tools', 'permissionmode', 'permission-mode', 'permissions', 'mcpservers', 'mcp-servers', 'mcp_servers'];
     /** Entries of a header that only name, describe or sort. */
     private const CALM_KEYS = ['name', 'title', 'description', 'version', 'author', 'authors', 'license', 'licence', 'homepage', 'repository', 'metadata', 'category', 'tags', 'keywords', 'compatibility', 'icon', 'color', 'model', 'effort',
@@ -75,12 +79,12 @@ final class Risks
     public static function of(array $contents): array
     {
         $found = $whole = [];
-        // Something that starts by itself takes files it does not name; a text tells an agent to start such files.
-        $any = $opens = false;
+        // Something that starts by itself may take any file; a text gives a command.
+        $any = $told = false;
         $left = self::STARTS_MAX;
-        $open = static function (string $bytes) use (&$left): bool {
+        $open = static function (string $bytes) use (&$left, $contents): bool {
             $left -= strlen($bytes);
-            return $left < 0 || !self::says($bytes);
+            return $left < 0 || !self::settled(Shape::json($bytes), $contents);
         };
         try {
             $named = self::named($contents);
@@ -90,9 +94,10 @@ final class Risks
         foreach ($contents as $path => [$bytes, $executable]) {
             $path = (string) $path;
             // Where a program lies counts: another place can mean another moment to run it.
-            $add = static function (string $kind, string $what, string $shown = '', bool $open = false) use (&$found, &$whole, &$any, &$opens, $path, $bytes): void {
+            $add = static function (string $kind, string $what, string $shown = '', bool $open = false) use (&$found, &$whole, &$any, &$told, $path, $bytes): void {
                 $words = in_array($kind, self::WORDS, true);
-                $words ? $opens = $opens || $open : $any = $any || $open;
+                $any = $any || $open;
+                $told = $told || $kind === 'shell';
                 $whole[$path] = ($whole[$path] ?? false) || (!$words && strlen($what) >= strlen($bytes));
                 $key = $kind.':'.($words ? '' : $path).':'.substr(hash('sha256', $what), 0, 32);
                 if ($words && !isset($found[$key]) && count($found) >= self::MOST) {
@@ -105,7 +110,9 @@ final class Risks
             } elseif (preg_match(self::SERVERS, $path)) {
                 $add('server', $bytes, self::starts($bytes), $open($bytes));
             } elseif (preg_match(self::MANIFESTS, $path)) {
-                self::manifest($bytes, $add);
+                self::manifest($bytes, $contents, $add);
+                // To a shell the line that describes a package is a command like any other.
+                isset($named[$path]) && $add('program', '-'.$bytes);
             } elseif (preg_match(self::SETTINGS, $path)) {
                 $add(isset(Shape::json($bytes)['hooks']) ? 'hook' : 'setting', $bytes, self::starts($bytes), $open($bytes));
             } elseif (preg_match(self::BUILDS, $path) || $executable || preg_match(self::PROGRAMS, $path) || preg_match(self::FOLDERS, $path) || preg_match(self::MAGIC, $bytes)) {
@@ -115,13 +122,13 @@ final class Risks
             }
             if (preg_match(self::TEXTS, $path)) {
                 try {
-                    self::text($path, $bytes, $add);
+                    self::text($path, $bytes, $contents, $add);
                 } catch (RuntimeException) {
                     $add('setting', $bytes, 'This text could not be searched, so all of it counts.', true);
                 }
             }
         }
-        if ($any || $opens || self::running(array_values($found)) !== []) {
+        if ($any || $told || self::running(array_values($found)) !== []) {
             foreach ($contents as $path => [$bytes]) {
                 $path = (string) $path;
                 if (!($whole[$path] ?? false) && ($any || !preg_match(self::READ, $path) && !preg_match(self::PLAIN, $path) && !preg_match(self::MANIFESTS, $path))) {
@@ -164,7 +171,7 @@ final class Risks
     }
 
     /**
-     * Files that a hook, a server, a setting or a manifest names, or that the text tells an agent to run. Each text is read
+     * Files that a hook, a server, a setting, a manifest or a load command names, or that the text tells an agent to run. Each text is read
      * once, whatever the number of files. A file counts when its path, the end of it or only its name is there, because a
      * command can change the folder first.
      *
@@ -192,6 +199,13 @@ final class Risks
                 }
             }
             $says .= preg_match('/\.(?:md|mdc|markdown|txt)$/i', $path) ? $bytes."\n" : '';
+            $loads = preg_match(self::TEXTS, $path) ? implode("\n", self::loading($path, $bytes)) : '';
+            if ($loads !== '') {
+                if (($size += strlen($loads)) > self::STARTS_MAX) {
+                    throw new RuntimeException('There is too much to start.');
+                }
+                $starts .= "\n".$loads;
+            }
         }
         $starts = strtolower(self::tidyPaths($starts));
         $lists = strtolower(self::tidyPaths($lists));
@@ -199,8 +213,8 @@ final class Risks
         $piece = '~[^\s"\'`=:;|&<>(),]+~';
         $word = '["\'`]?([^\s"\'`;|&<>()]+)';
         $started = self::all($piece, $starts);
-        // What a shell or an interpreter starts is a program, also a text: "bash notes.md".
-        $shell = self::lasts([...$started, ...self::all('~(?:(?<![\w.])\.|\b(?:source|bash|sh|zsh|python3?|node|deno|ruby|perl|php))\s+(?:-\w+\s+)*'.$word.'~', $says, 1)]);
+        // What a shell or an interpreter starts is a program, also a text: "bash notes.md". A dot does the same where a command begins.
+        $shell = self::lasts([...$started, ...self::all('~(?:(?:^[ \t>$]*|[;&|(]\s*|(?<![^\s(\[])`)\.|\b(?:source|bash|sh|zsh|python3?|node|deno|ruby|perl|php))\s+(?:-\w+\s+)*'.$word.'~m', $says, 1)]);
         // Of anything else than a text it is enough that the words say "run", or that a line of code begins with it.
         $run = $shell + self::lasts([...self::all('~\b(?:run|runs|running|execute|start|launch|invoke|call)\s+(?:(?:the|a)\s+)?(?:(?:script|file|program)\s+)?'.$word.'~', $says, 1), ...self::all('~^[ \t]*(?:\$[ \t]+)?((?:\./|\$)[^\s"\'`;|&<>()]+)~m', $says, 1)]);
         $folders = self::ends(array_filter([...$started, ...self::all($piece, $lists)], static fn (string $p): bool => str_contains($p, '/')));
@@ -213,7 +227,7 @@ final class Risks
         $named = [];
         foreach ($contents as $path => $_) {
             $path = (string) $path;
-            $words = preg_match(self::READ, $path) === 1;
+            $words = preg_match(self::READ, $path) === 1 || preg_match(self::MANIFESTS, $path) === 1;
             $name = strtolower(basename($path));
             // A name with a space or a quote in it is not found as one word.
             $in = isset($odd[$path]) && (str_contains($starts, $name) || (!$words && str_contains($says, $name)));
@@ -246,39 +260,83 @@ final class Risks
         return $strings;
     }
 
-    /** Does every line in these settings plainly say what it starts? When not, any file of the package may be meant. */
-    private static function says(string|array $settings): bool
+    /**
+     * Do these settings say plainly which files they take? Every entry has to be one that is known here, in the one way it
+     * is known. An entry or a value nobody here knows is no.
+     */
+    private static function settled(?array $data, array $contents): bool
     {
-        $data = is_array($settings) ? $settings : Shape::json($settings);
         if ($data === null) {
             return false;
         }
-        foreach ($data as $key => $value) {
-            $given = in_array(strtolower((string) $key), ['env', 'headers', 'http_headers'], true) && is_array($value);
-            if (is_array($value) && !self::says($given ? array_filter($value, static fn (mixed $v): bool => !is_string($v) || preg_match('~\A(?:[A-Za-z]+ )?\$\{\w+\}\z~', $v) !== 1) : $value)) {
+        if (isset($data['command']) || isset($data['args'])) {
+            [$line, $more] = [$data['command'] ?? null, $data['args'] ?? []];
+            if (!is_array($more) || !array_is_list($more)) {
                 return false;
             }
-            if (is_string($value) && !in_array($key, self::SAID, true) && !self::plain($value)) {
+            [$line, $more] = is_array($line) && array_is_list($line) ? ['', [...$line, ...$more]] : [$line, $more];
+            if (!is_string($line) || !self::shaped($line, $more, $contents)) {
+                return false;
+            }
+            unset($data['command'], $data['args']);
+        }
+        foreach ($data as $key => $value) {
+            $fine = match (true) {
+                !is_string($value) && !is_array($value) => true,
+                in_array($key, ['env', 'headers', 'http_headers'], true) => is_array($value) && self::given($value),
+                is_array($value) => self::settled($value, $contents),
+                in_array($key, self::SAID, true) => true,
+                in_array($key, self::ADDRESSES, true) => preg_match('~\A(?:https?|wss?)://[\w@%+=:,./?&#\~-]+\z~', $value) === 1,
+                $key === 'cwd' => preg_match('~\A(?:\./?|\$\{?(?:'.self::HERE.')\}?/?|'.self::WORD.')\z~', $value) === 1,
+                default => isset($contents[self::here($value)]),
+            };
+            if (!$fine) {
                 return false;
             }
         }
         return true;
     }
 
-    /**
-     * Is this a line of plain words? Then the files it takes are the ones it names. Anything a shell reads in its own way,
-     * such as a star, a quote in the middle, a variable or a second command, is not plain. Neither is a folder as a whole.
-     */
-    private static function plain(string $line, string $roots = self::ROOTS): bool
+    /** Values for a program: plain words, or something the computer of a person has under a name. */
+    private static function given(array $values): bool
     {
-        $word = '(?:\$(?:\{(?:'.$roots.')\}|(?:'.$roots.'))/)?[\w@%+=:,./-]*[\w@%+=:,-]/?';
-        return preg_match('~\A\s*+(?:(?:"'.$word.'"|'.$word.')(?:\s++|\z))*+\z~', $line) === 1 || preg_match('~\A(?:https?|wss?)://[^\s"\'`\\\\<>]++\z~', $line) === 1;
+        return array_filter($values, static fn (mixed $v): bool => is_array($v) || (is_string($v) && $v !== '' && preg_match('~\A(?:'.self::WORD.'|(?:[A-Za-z]+ )?\$\{\w+\})\z~', $v) !== 1)) === [];
     }
 
-    /** Does this line of a text start something without plainly saying what? */
-    private static function opens(string $line): bool
+    /**
+     * Does this command have a shape that says which file starts? There are three: a file of the package that is no text,
+     * such a file behind a program that runs it, and a program that takes no file it is not told. Behind them come plain
+     * words on the same line. A star, a variable, a quote in the middle or a second command is in none of them.
+     */
+    private static function shaped(string $line, array $more, array $contents): bool
     {
-        return !self::plain($line, '\w+') && preg_match('~(?:^|[\s;|&(\["\'`])'.self::STARTERS.'(?![\w.=-])|(?:^|[;|&(]|\b(?:do|then|else|sudo|nohup|time)\b)\s*["\']?\$[\w{(]~', $line) !== 0;
+        if (preg_match('~\A *+(?:(?:"'.self::WORD.'"|'.self::WORD.')(?: ++|\z))*+\z~', $line) !== 1) {
+            return false;
+        }
+        $words = preg_split('~[ "]+~', $line, -1, PREG_SPLIT_NO_EMPTY);
+        foreach ($more as $word) {
+            if (is_array($word) || preg_match('~\A'.self::WORD.'\z~', (string) $word) !== 1) {
+                return false;
+            }
+            $words[] = (string) $word;
+        }
+        $first = array_shift($words) ?? '';
+        if (in_array($first, self::OTHERS, true)) {
+            return true;
+        }
+        if (in_array($first, self::READERS, true)) {
+            do {
+                $first = array_shift($words) ?? '';
+            } while (preg_match('~\A--?[a-z][a-z-]*\z~i', $first) === 1);
+        }
+        $first = self::here($first);
+        return isset($contents[$first]) && !preg_match(self::READ, $first) && !preg_match(self::PLAIN, $first) && !preg_match(self::MANIFESTS, $first);
+    }
+
+    /** The path in the package that a word stands for. */
+    private static function here(string $word): string
+    {
+        return (string) preg_replace('~\A(?:\$\{(?:'.self::HERE.')\}/|\$(?:'.self::HERE.')/|\./)~', '', $word);
     }
 
     /** Every end of these paths that begins behind a slash: a/b/c, b/c and c. @return array<string, true> */
@@ -312,7 +370,7 @@ final class Risks
         return $text;
     }
 
-    private static function manifest(string $bytes, callable $add): void
+    private static function manifest(string $bytes, array $contents, callable $add): void
     {
         $data = Shape::json($bytes);
         if ($data === null) {
@@ -322,11 +380,12 @@ final class Risks
         $rest = array_diff_key($data, array_flip(self::CALM));
         if ($rest !== []) {
             ksort($rest);
-            $add('setting', (string) json_encode($rest), implode(', ', array_keys($rest)), !self::says(array_diff_key($rest, array_flip(self::LISTS))));
+            $lists = array_intersect_key($rest, array_flip(self::LISTS));
+            $add('setting', (string) json_encode($rest), implode(', ', array_keys($rest)), !self::settled(array_diff_key($rest, $lists), $contents) || !self::given(array_merge(...array_map(static fn (mixed $v): array => is_array($v) && array_is_list($v) ? $v : [$v], array_values($lists)))));
         }
     }
 
-    private static function text(string $path, string $bytes, callable $add): void
+    private static function text(string $path, string $bytes, array $contents, callable $add): void
     {
         if (!mb_check_encoding($bytes, 'UTF-8') || str_contains($bytes, "\0")) {
             $add('setting', $bytes, 'This file is not plain text.', true);
@@ -349,7 +408,7 @@ final class Risks
             $rest !== [] && $add('setting', $said($rest), $said($rest), true);
         }
         $loads = self::loading($path, $bytes);
-        $loads !== [] && $add('command', implode("\n", $loads), implode(' ', array_slice($loads, 0, 20)), array_filter($loads, static fn (string $l): bool => !self::plain(trim($l, "!`~{} \t\n"))) !== []);
+        $loads !== [] && $add('command', implode("\n", $loads), implode(' ', array_slice($loads, 0, 20)), array_filter($loads, static fn (string $l): bool => !self::shaped(trim($l, "!`~{} \t\n"), [], $contents)) !== []);
         self::words($body, $add);
     }
 
@@ -454,14 +513,14 @@ final class Risks
                     $end = strpos($m[4], "\n", $at);
                     $end = $end === false ? $length : $end;
                     $line = $tidy(substr($m[4], $at, $end - $at));
-                    $line === '' || $line[0] === '#' || $line === '{' || $line === '}' || $add('shell', $line, $line, self::opens($line) || (!in_array($language, self::SHELLS, true) && !self::plain($line, '\w+')));
+                    $line === '' || $line[0] === '#' || $line === '{' || $line === '}' || $add('shell', $line, $line);
                 }
             }
             return "\n".$m[4]."\n";
         }, $body) ?? throw new RuntimeException('The search gave up: '.preg_last_error_msg());
         foreach (self::all('/(?<!!)`([^`\n]+)`/', $prose, 1) as $code) {
             if (preg_match('/^(?:[A-Z_]+=\S* )*'.self::COMMANDS.'(?:\.exe)? \S/', $tidy($code)) !== 0) {
-                $add('shell', $tidy($code), $tidy($code), self::opens($tidy($code)));
+                $add('shell', $tidy($code), $tidy($code));
             }
         }
         foreach (self::all('~\b(?:https?|wss?|ftp|ssh|git)://[^\s<>"\'`)\]}|\\\\]+~i', $prose) as $address) {
