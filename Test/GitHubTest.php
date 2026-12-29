@@ -136,6 +136,11 @@ final class GitHubTest extends QuartermasterTestCase
         $this->answers[$tag.'tags/t1'] = ['object' => ['type' => 'commit', 'sha' => str_repeat('a', 40)]];
         $this->assertSame(str_repeat('a', 40), $this->qm->sources->look('ada/skills', 'v1')['commit']);
         $this->refused(fn () => $this->qm->sources->look('ada/skills', 'nope'), 'no branch or tag');
+        $this->as($this->tom);
+        $this->denied(fn () => $this->qm->sources->look('ada/skills', 'v1'));
+        $this->as($this->mia);
+        $this->assertSame(str_repeat('a', 40), $this->qm->sources->look('ada/skills', 'v1')['commit'], 'whoever may add packages somewhere');
+        $this->as($this->root);
         $this->serve(self::MARKET, 'b');
         $this->answers['https://api.github.com/repos/ada/skills']['id'] = 78;
         $this->refused(fn () => $this->qm->sources->checkPackage($id, true), 'Another repository has this address');

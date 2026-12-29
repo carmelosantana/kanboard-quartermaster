@@ -4,7 +4,7 @@ import {createRequire} from 'node:module';
 import {mkdirSync, mkdtempSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
-import {Computer, URL_BOARD, check, finish, out, people, qm, run} from './kit.mjs';
+import {STACK, Computer, URL_BOARD, check, finish, out, people, qm, run} from './kit.mjs';
 const {chromium} = createRequire(import.meta.url)(process.env.PLAYWRIGHT || 'playwright');
 
 const shots = join(out, process.env.SHOTS ?? 'pages');
@@ -25,7 +25,7 @@ if (!have.size) {
 }
 
 // Follow the browser's light or dark, which Kanboard does only for people who chose it.
-await run('docker', ['exec', 'kb-e2e-quartermaster', 'php', '-r', '(new PDO("sqlite:/var/www/app/data/db.sqlite"))->exec("UPDATE users SET theme = \\"auto\\"");']);
+await run('docker', ['exec', STACK, 'php', '-r', '(new PDO("sqlite:/var/www/app/data/db.sqlite"))->exec("UPDATE users SET theme = \\"auto\\"");']);
 
 const problems = [];
 const browser = await chromium.launch();
@@ -107,7 +107,7 @@ if (!have.size) {
   await page.goto(url('computers'));
   await page.fill('input[name=name]:not([value])', 'Attic');
   await page.click('text=Make a code');
-  check('without JavaScript: a code for a computer', /node quartermaster\.mjs enrol http:\/\/127\.0\.0\.1:18431\/ [A-Z2-9]{4}-/.test(await page.content()));
+  check('without JavaScript: a code for a computer', new RegExp(`node quartermaster\\.mjs enrol ${URL_BOARD.replaceAll('.', '\\.')} [A-Z2-9]{4}-`).test(await page.content()));
   // For the pictures: an edited copy, a newer version, an agent's draft, a suggestion, and a package that Git owns.
   desk.write('.cursor/skills/orchard-notes-prune/notes.md', 'Sharpen the saw twice.\n');
   await qm('admin', 'save*Version', {package_id: words.id, base: 1, files: {'skills/prune/notes.md': 'Sharpen the saw.\nOil it.\n'}, note: 'Oil'});

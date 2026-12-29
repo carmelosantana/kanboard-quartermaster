@@ -12,6 +12,18 @@ use JsonRPC\Exception\AccessDeniedException;
  */
 final class Proposals
 {
+    /** Bytes one suggestion may bring. */
+    private const NEW_MAX = 3_000_000;
+    /**
+     * What is kept of one account, and of everyone together. Anyone with an account may suggest, so this has an end.
+     * Suggestions that are closed stay as long as there is room, and leave with their files when there is none.
+     */
+    private const KEPT = 100;
+    private const KEPT_BYTES = 30_000_000;
+    private const ALL = 5000;
+    private const ALL_BYTES = 1_000_000_000;
+    private const EVENTS = 5000;
+
     public function __construct(private readonly Quartermaster $app)
     {
     }
@@ -51,7 +63,12 @@ final class Proposals
             throw new InvalidArgumentException('Say in one line what you suggest.');
         }
         $contents = $this->app->service->changed($package, $base, Input::files($files), Input::paths($leaveOut));
-        return $this->app->db->write(function () use ($package, $user, $base, $title, $row, $contents, $note, $device): int {
+        $had = array_column($this->app->store->files($row['tree']), 3, 3);
+        $new = array_sum(array_map(static fn (array $f): int => isset($had[hash('sha256', $f[0])]) ? 0 : strlen($f[0]), $contents));
+        if ($new > self::NEW_MAX) {
+            throw new InvalidArgumentException('A suggestion can bring up to 3 MB of new contents. Ask someone who manages this package to save it.');
+        }
+        return $this->app->db->write(function () use ($package, $user, $base, $title, $row, $contents, $note, $device, $new): int {
             $tree = $this->app->store->put($contents);
             if ($tree->hash === $row['tree']) {
                 throw new InvalidArgumentException('Nothing is different from version '.$base.'.');
@@ -61,23 +78,67 @@ final class Proposals
                 return (int) $same;
             }
             $id = $this->app->db->insert('qm_proposals', ['package_id' => (int) $package['id'], 'base' => $base, 'commit_id' => $row['commit_id'], 'tree' => $tree->hash, 'title' => $title, 'note' => Input::text($note, 'note', 5000), 'author' => $user,
-                'by_agent' => (int) $this->app->access->isAgent($user), 'device' => Packages::cut($device, 80), 'state' => 'open', 'created_at' => $this->app->now()]);
+                'by_agent' => (int) $this->app->access->isAgent($user), 'device' => Packages::cut($device, 80), 'state' => 'open', 'size' => $new + $this->app->store->lists($tree->hash), 'created_at' => $this->app->now()]);
+            $this->makeRoom($user);
             $this->app->packages->log($package, $user, 'proposed', $base, $title);
             return $id;
         });
     }
 
-    /** Suggestions you may see. state is open or all. */
+    /** Inside the transaction that adds a suggestion: is there room for it? When only closed ones are in the way, they leave. */
+    private function makeRoom(int $user): void
+    {
+        foreach ([['author = ?', [$user], self::KEPT, self::KEPT_BYTES, 'You have %d suggestions here, or 30 MB of them. That is as much as Kanboard keeps for one account. Take back one you no longer need, or ask for an answer to them.'],
+            ['0 = ?', [0], self::ALL, self::ALL_BYTES, 'Kanboard keeps no more than %d suggestions, or 1 GB of them, and that much is open. Try again when some are answered.']] as [$whose, $values, $most, $bytes, $says]) {
+            $kept = fn (string $state): array => array_map(intval(...), $this->app->db->one("SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS size FROM qm_proposals WHERE $whose".$state, $values));
+            $all = $kept('');
+            if ($all['n'] <= $most && $all['size'] <= $bytes) {
+                continue;
+            }
+            $open = $kept(" AND state = 'open'");
+            if ($open['n'] > $most || $open['size'] > $bytes) {
+                throw new InvalidArgumentException(sprintf($says, $most));
+            }
+            $this->app->db->change("DELETE FROM qm_proposals WHERE $whose AND state <> 'open'", $values);
+            $this->app->store->sweep();
+            // Whoever suggests and takes back all day writes history too. Its end is the same for everyone.
+            $last = $this->app->db->value("SELECT id FROM qm_events WHERE what LIKE 'propos%' ORDER BY id DESC LIMIT 1 OFFSET ".self::EVENTS);
+            $last === null || $this->app->db->change("DELETE FROM qm_events WHERE what LIKE 'propos%' AND id <= ?", [(int) $last]);
+        }
+    }
+
+    /** The newest suggestions you may see. state is open or all. */
     public function proposals(mixed $package_id = 0, mixed $state = 'open'): array
     {
-        $user = $this->app->access->user();
         $only = Input::number($package_id, 'package_id');
         $only === 0 || $this->app->service->need($only);
         if (!in_array($state, ['open', 'all'], true)) {
             throw new InvalidArgumentException('state is open or all.');
         }
-        $rows = $this->app->db->all('SELECT r.*, p.name, p.project_id, p.owner, p.head FROM qm_proposals r JOIN qm_packages p ON p.id = r.package_id WHERE (? = 0 OR r.package_id = ?)'.($state === 'open' ? " AND r.state = 'open'" : '').' ORDER BY r.id DESC LIMIT 200', [$only, $only]);
-        return ['proposals' => array_values(array_map($this->brief(...), array_filter($rows, fn (array $r): bool => $this->app->access->sees($user, $r))))];
+        return $this->newest(static fn (array $p): bool => $only === 0 || (int) $p['id'] === $only, $state === 'open');
+    }
+
+    /** Open suggestions for these packages. @param list<int> $packages */
+    public function among(array $packages): array
+    {
+        return $this->newest(static fn (array $p): bool => in_array((int) $p['id'], $packages, true));
+    }
+
+    /** Open suggestions that you may take over or turn down. */
+    public function toAnswer(): array
+    {
+        $user = $this->app->access->user();
+        return $this->newest(fn (array $p): bool => $this->app->access->manages($user, (int) $p['project_id']));
+    }
+
+    /** The packages are chosen first, so that many suggestions for one of them never hide those for the others you asked about. */
+    private function newest(callable $wanted, bool $open = true): array
+    {
+        $user = $this->app->access->user();
+        $packages = array_filter($this->app->db->all('SELECT id, project_id FROM qm_packages'), fn (array $p): bool => $this->app->access->sees($user, $p) && $wanted($p));
+        $ids = implode(', ', array_map(static fn (array $p): int => (int) $p['id'], $packages)) ?: '0';
+        $rows = $this->app->db->all("SELECT r.*, p.name, p.project_id, p.owner, p.head FROM qm_proposals r JOIN qm_packages p ON p.id = r.package_id WHERE r.package_id IN ($ids)".($open ? " AND r.state = 'open'" : '').' ORDER BY r.id DESC LIMIT 200');
+        return ['proposals' => array_map($this->brief(...), $rows)];
     }
 
     private function brief(array $r): array
@@ -112,9 +173,10 @@ final class Proposals
     }
 
     /**
-     * One patch for each repository the changed files truly come from: a package can hold folders copied from others.
+     * One patch for each repository the changed files truly come from: a package can hold folders copied from others. A
+     * patch that is too large to answer is left out as a whole, because half of one is worth nothing.
      *
-     * @return list<array{repo: string, commit: string, path: string, patch: string, files: list<string>}>
+     * @return list<array{repo: string, commit: string, patch: string, too_large: bool, copied: bool, files: list<string>}>
      */
     private function patches(array $package, string $from, array $row): array
     {
@@ -122,13 +184,15 @@ final class Proposals
         $a = $this->app->store->contents($from);
         $b = $this->app->store->contents($row['tree']);
         $upstream = Shape::upstream($a);
+        $patches = new Patch();
         $out = [];
         foreach (Tree::changed($this->app->store->files($from), $this->app->store->files($row['tree'])) as $path) {
             $there = $upstream[$path] ?? ['repo' => $source['repo'] ?? '', 'commit' => $row['commit_id'], 'path' => (($source['path'] ?? '') === '' ? '' : $source['path'].'/').$path];
             $key = $there['repo'].' '.$there['commit'];
-            $out[$key] ??= ['repo' => $there['repo'], 'commit' => $there['commit'], 'files' => [], 'patch' => '', 'copied' => isset($upstream[$path])];
+            $out[$key] ??= ['repo' => $there['repo'], 'commit' => $there['commit'], 'files' => [], 'patch' => '', 'too_large' => false, 'copied' => isset($upstream[$path])];
             $out[$key]['files'][] = $there['path'];
-            $out[$key]['patch'] .= Patch::between(array_intersect_key($a, [$path => 1]), array_intersect_key($b, [$path => 1]), [$path => $there['path']]);
+            $patch = $out[$key]['too_large'] ? null : $patches->between(array_intersect_key($a, [$path => 1]), array_intersect_key($b, [$path => 1]), [$path => $there['path']]);
+            $out[$key] = ['patch' => $patch === null ? '' : $out[$key]['patch'].$patch, 'too_large' => $patch === null] + $out[$key];
         }
         return array_values($out);
     }
@@ -171,17 +235,17 @@ final class Proposals
     {
         $user = $this->app->access->person();
         [$row, $package] = $this->need($proposal_id);
-        $this->decides($user, $package, $row);
+        $this->decides($user, $package);
         if ($package['owner'] !== 'board') {
             throw new InvalidArgumentException('Git owns this package, so bring the change into the repository. The suggestion closes by itself when it arrives from there.');
         }
-        [$contents, $clash] = $this->merged($package, $row);
-        if ($clash !== []) {
-            throw new InvalidArgumentException('Both sides changed the same files since version '.$row['base'].': '.implode(', ', array_slice($clash, 0, 5)).'. Nothing was changed.');
-        }
-        return $this->app->db->write(function () use ($row, $package, $contents, $user): array {
-            $version = $this->app->packages->add((int) $package['id'], (int) $package['head'], Shape::package($contents, $package['name']), (int) $row['author'], ['origin' => 'proposal', 'note' => $row['title']]);
+        return $this->app->db->write(function () use ($row, $package, $user): array {
             $this->close($row, 'accepted', $user);
+            [$contents, $clash] = $this->merged($package, $row);
+            if ($clash !== []) {
+                throw new InvalidArgumentException('Both sides changed the same files since version '.$row['base'].': '.implode(', ', array_slice($clash, 0, 5)).'. Nothing was changed.');
+            }
+            $version = $this->app->packages->add((int) $package['id'], (int) $package['head'], Shape::package($contents, $package['name']), (int) $row['author'], ['origin' => 'proposal', 'note' => $row['title'], 'owner' => 'board']);
             $saved = $this->app->packages->find((int) $package['id']);
             return ['proposal' => $this->proposal($row['id']), 'version' => $version === null ? (int) $saved['head'] : (int) $version['number']];
         });
@@ -193,42 +257,50 @@ final class Proposals
         [$row, $package] = $this->need($proposal_id);
         $user = $this->app->access->user();
         $reason = Input::text($reason, 'reason', 300);
-        if ((int) $row['author'] === $user && $row['state'] === 'open') {
-            $this->close($row, 'withdrew', $user, $reason);
-        } else {
+        $own = (int) $row['author'] === $user && $row['state'] === 'open';
+        if (!$own) {
             $this->app->access->person();
-            $this->decides($user, $package, $row);
-            $this->close($row, 'declined', $user, $reason);
+            $this->decides($user, $package);
         }
+        $this->app->db->write(fn () => $this->close($row, $own ? 'withdrew' : 'declined', $user, $reason));
         return $this->proposal($row['id']);
     }
 
-    private function decides(int $user, array $package, array $row): void
+    private function decides(int $user, array $package): void
     {
         if (!$this->app->access->manages($user, (int) $package['project_id'])) {
             throw new AccessDeniedException();
         }
-        if ($row['state'] !== 'open') {
-            throw new InvalidArgumentException('This suggestion is closed already.');
-        }
     }
 
+    /** Inside a write transaction. Of two people who answer at the same moment, only the first one does. */
     private function close(array $row, string $state, int $user, string $reason = ''): void
     {
-        $this->app->db->update('qm_proposals', ['state' => $state, 'closed_at' => $this->app->now(), 'closed_by' => $user], (int) $row['id']);
+        $this->app->store->lock();
+        if ($this->app->db->change("UPDATE qm_proposals SET state = ?, closed_at = ?, closed_by = ? WHERE id = ? AND state = 'open'", [$state, $this->app->now(), $user, (int) $row['id']]) !== 1) {
+            throw new InvalidArgumentException('This suggestion is closed already.');
+        }
         $this->app->packages->log($this->app->packages->find((int) $row['package_id']), $user, 'proposal '.$state, (int) $row['base'], $row['title'].($reason === '' ? '' : ': '.$reason));
     }
 
     /** Closes every suggestion whose changes are all in the newest version. */
     public function settle(int $package): int
     {
+        return $this->app->db->write(fn (): int => $this->settleNow($package));
+    }
+
+    private function settleNow(int $package): int
+    {
+        $this->app->store->lock();
         $closed = 0;
         $head = $this->app->db->one('SELECT v.tree FROM qm_packages p JOIN qm_versions v ON v.package_id = p.id AND v.number = p.head WHERE p.id = ?', [$package]);
-        foreach ($this->app->db->all("SELECT * FROM qm_proposals WHERE package_id = ? AND state = 'open'", [$package]) as $row) {
-            $base = $this->app->packages->version($package, (int) $row['base']);
-            $now = array_column($this->app->store->files($head['tree']), null, 0);
-            $want = array_column($this->app->store->files($row['tree']), null, 0);
-            foreach (Tree::changed($this->app->store->files($base['tree']), $this->app->store->files($row['tree'])) as $path) {
+        $now = array_column($this->app->store->files($head['tree']), null, 0);
+        $bases = [];
+        foreach ($this->app->db->all("SELECT r.*, v.tree AS base_tree FROM qm_proposals r JOIN qm_versions v ON v.package_id = r.package_id AND v.number = r.base WHERE r.package_id = ? AND r.state = 'open' ORDER BY r.base", [$package]) as $row) {
+            $bases = [$row['base_tree'] => $bases[$row['base_tree']] ?? $this->app->store->files($row['base_tree'])];
+            $files = $this->app->store->files($row['tree']);
+            $want = array_column($files, null, 0);
+            foreach (Tree::changed($bases[$row['base_tree']], $files) as $path) {
                 if (($now[$path] ?? null) !== ($want[$path] ?? null)) {
                     continue 2;
                 }

@@ -4,6 +4,7 @@ namespace Kanboard\Plugin\Quartermaster\Helper;
 
 use Kanboard\Core\Base;
 use Kanboard\Plugin\Quartermaster\Model\Quartermaster;
+use Kanboard\Plugin\Quartermaster\Model\Risks;
 
 /** The small pieces the pages are made of. Everything a skill says goes through e(): it is never markup. */
 final class QuartermasterHelper extends Base
@@ -129,15 +130,30 @@ final class QuartermasterHelper extends Base
     public function kind(string $kind): string
     {
         return match ($kind) {
-            'program' => t('A program'), 'hook' => t('A hook: it runs by itself'), 'server' => t('A server an agent starts'), 'tools' => t('Allows an agent to use tools'), 'command' => t('Runs a command when the skill loads'), 'setting' => t('A setting'),
+            'program' => t('A program'), 'hook' => t('A hook: it runs by itself'), 'server' => t('A server an agent starts'), 'tools' => t('Allows an agent to use tools'), 'command' => t('Runs a command when the skill loads'), 'setting' => t('A setting'), 'file' => t('A file that something in it can start or read'),
             'shell' => t('Tells an agent to run'), 'address' => t('Names an address'), 'secret' => t('Names a file with secrets'), 'folder' => t('Names a folder outside the project'), default => $this->e($kind),
         };
+    }
+
+    /** What is new and can run, in one sentence. Files that count only because something else runs are told apart. */
+    public function news(array $risks, string $nothing = ''): string
+    {
+        return $this->counted(count(Risks::programs($risks)), count(array_filter($risks, static fn (array $r): bool => $r['kind'] === 'file')), $nothing);
+    }
+
+    public function counted(int $programs, int $files, string $nothing = ''): string
+    {
+        $next = $files === 1 ? t('1 file that something in it can start or read is new or changed.') : t('%d files that something in it can start or read are new or changed.', $files);
+        if ($programs === 0) {
+            return $files === 0 ? ($nothing === '' ? t('Nothing new that can run.') : $nothing) : $next;
+        }
+        return ($programs === 1 ? t('1 new thing can run.') : t('%d new things can run.', $programs)).($files === 0 ? '' : ' '.$next);
     }
 
     /** Things of the same kind together: kind => list. What runs comes first. @return array<string, list<array>> */
     public function kinds(array $risks): array
     {
-        $order = array_fill_keys(['hook', 'server', 'command', 'program', 'tools', 'setting', 'secret', 'shell', 'folder', 'address'], []);
+        $order = array_fill_keys(['hook', 'server', 'command', 'program', 'tools', 'setting', 'file', 'secret', 'shell', 'folder', 'address'], []);
         foreach ($risks as $risk) {
             $order[$risk['kind']][] = $risk;
         }

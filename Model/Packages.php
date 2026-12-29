@@ -47,7 +47,7 @@ final class Packages
 
     /**
      * @param array<string, array{string, bool}> $contents
-     * @param array{origin: string, note?: string, source?: array, commit?: string, agents?: array} $facts
+     * @param array{origin: string, note?: string, source?: array, commit?: string, agents?: array, owner?: string} $facts
      * @return array{array, array} the package and its first version
      */
     public function create(string $name, ?int $project, string $owner, array $contents, int $author, array $facts): array
@@ -66,7 +66,8 @@ final class Packages
     }
 
     /**
-     * Adds a version on top of $base. Null when the files are the same as in the newest one.
+     * Adds a version on top of $base. Null when the files are the same as in the newest one. It is refused when someone
+     * else than the one in $facts owns the package by now.
      *
      * @param array<string, array{string, bool}> $contents
      */
@@ -75,6 +76,9 @@ final class Packages
         return $this->app->db->write(function () use ($id, $base, $contents, $author, $facts): ?array {
             $this->app->store->lock();
             $package = $this->app->db->hold('qm_packages', 'id = ?', [$id]) ?? throw new InvalidArgumentException('That package is gone.');
+            if (isset($facts['owner']) && $facts['owner'] !== $package['owner']) {
+                throw new InvalidArgumentException('Someone just changed who owns this package. Look at it again.');
+            }
             $head = (int) $package['head'];
             if ($base !== $head) {
                 throw new Stale($base, $head);

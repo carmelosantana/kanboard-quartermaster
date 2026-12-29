@@ -41,6 +41,105 @@ final class SourcesTest extends QuartermasterTestCase
         $this->assertSame(str_repeat('c', 40), $this->s->version($done['package_id'], 2)['commit']);
     }
 
+    public function testAPushStopsWhenSomeoneJustGaveThePackageToTheBoard(): void
+    {
+        $id = $this->pushed();
+        foreach ([['README.md' => "Pears\n"] + self::FILES, self::FILES] as $files) {
+            $body = self::commit($files, 'b');
+            $this->meanwhile('SELECT files FROM qm_trees', fn () => $this->qm->sources->own($id, 'board'));
+            $this->refused(fn () => $this->qm->sources->push($body), 'comes from');
+            $view = $this->s->package($id);
+            $this->assertSame(['board', null, 1], [$view['owner'], $view['source'], $view['head']]);
+            $this->qm->sources->own($id, 'git', 'git.example.org/ada/skills', 'plugins/apples', 'main');
+        }
+    }
+
+    /** Anyone may suggest. So what one account keeps here has an end, and taking suggestions back does not start it anew. */
+    public function testSuggestionsOfOneAccountHaveAnEnd(): void
+    {
+        $id = $this->make()['package']['id'];
+        $this->as($this->otto);
+        $suggest = fn (string $text): array => $this->qm->proposals->propose($id, 1, 'Again', ['a.md' => $text]);
+        $kept = fn (): array => array_map(fn (string $sql): int => (int) $this->qm->db->value($sql), ['SELECT COUNT(*) FROM qm_proposals', 'SELECT COUNT(*) FROM qm_trees', 'SELECT COUNT(*) FROM qm_blobs']);
+        for ($i = 0; $i < 130; $i++) {
+            $this->qm->proposals->decline($suggest("text $i")['id']);
+        }
+        $this->assertLessThanOrEqual([100, 101, 101], $kept(), 'closed ones make room, with their files');
+        $this->assertSame(1, $this->s->version($id)['number'], 'the package itself is untouched');
+        for ($i = 0; $i < 100; $i++) {
+            $suggest("open $i");
+        }
+        $this->refused(fn () => $suggest('one more'), '100 suggestions');
+        $this->assertSame([100, 101, 101], $kept());
+        $this->qm->proposals->decline($this->qm->proposals->proposals()['proposals'][0]['id']);
+        $this->assertSame('open', $suggest('one more')['state']);
+        $this->as($this->tom);
+        $this->assertSame('open', $this->qm->proposals->propose($id, 1, 'Mine', ['a.md' => 'x'])['state'], 'others are not held up');
+    }
+
+    /** Many suggestions for one package once pushed those for every other package off each list. */
+    public function testManySuggestionsForOnePackageHideNoOthers(): void
+    {
+        $flooded = $this->make()['package']['id'];
+        $hidden = $this->make('hidden', $this->harbour)['package']['id'];
+        $wanted = $this->make('wanted', $this->orchard)['package']['id'];
+        $this->as($this->tom);
+        $mine = $this->qm->proposals->propose($wanted, 1, 'Please look', ['a.md' => 'x'])['id'];
+        foreach ([$flooded, $hidden] as $package) {
+            for ($i = 0; $i < 210; $i++) {
+                $this->qm->db->insert('qm_proposals', ['package_id' => $package, 'base' => 1, 'tree' => str_repeat('0', 64), 'title' => 'Noise', 'note' => '', 'author' => $this->otto, 'state' => 'open', 'created_at' => 1]);
+            }
+        }
+        $this->as($this->mia);
+        $lists = [$this->qm->proposals->proposals($wanted), $this->qm->proposals->toAnswer(), $this->qm->proposals->among([$wanted])];
+        $this->assertSame([[$mine], [$mine], [$mine]], array_map(static fn (array $l): array => array_column($l['proposals'], 'id'), $lists));
+        $all = $this->qm->proposals->proposals()['proposals'];
+        $this->assertSame([200, [$flooded]], [count($all), array_values(array_unique(array_column($all, 'package_id')))], 'what one may not see takes no place in it');
+        $this->assertSame([], $this->qm->proposals->among([$hidden])['proposals']);
+    }
+
+    public function testTheBytesOfSuggestionsHaveAnEndToo(): void
+    {
+        $id = $this->make('apples', 0, ['skills/prune/SKILL.md' => self::skill(), 'large.png' => random_bytes(1_500_000)])['package']['id'];
+        $this->as($this->otto);
+        $suggest = fn (int $size): array => $this->qm->proposals->propose($id, 1, 'Pictures', self::files(['a.png' => random_bytes($size), 'b.png' => random_bytes($size)]));
+        $this->refused(fn () => $suggest(1_600_000), '3 MB');
+        for ($i = 0; $i < 10; $i++) {
+            $last = $suggest(1_400_000);
+        }
+        $this->refused(fn () => $suggest(1_400_000), '30 MB');
+        $this->qm->proposals->decline($last['id']);
+        $suggest(1_400_000);
+        $this->assertLessThan(31_500_000, (int) $this->qm->db->value('SELECT SUM(size) FROM qm_blobs'));
+    }
+
+    /** A small text of nothing but lines once took all the memory there is, for whoever opened the suggestion. */
+    public function testASuggestionOfVeryManyLinesIsAnsweredInLittleMemory(): void
+    {
+        $id = $this->pushed(['long.txt' => str_repeat("a\n", 500_000)] + self::FILES);
+        $this->as($this->otto);
+        foreach ([['new.txt' => str_repeat("\n", 1_900_000)], ['long.txt' => str_repeat("b\n", 500_000)]] as $files) {
+            gc_collect_cycles();
+            $before = memory_get_usage();
+            memory_reset_peak_usage();
+            $p = $this->qm->proposals->propose($id, 1, 'Lines', $files);
+            $this->assertLessThan(70, (memory_get_peak_usage() - $before) / 1e6);
+            $this->assertSame(1, count($p['patches']));
+            $this->assertStringContainsString('@@', $p['patches'][0]['patch']);
+            unset($p);
+        }
+        $all = $this->qm->proposals->propose($id, 1, 'Pictures', self::files(['a.png' => random_bytes(1_900_000)]), ['long.txt']);
+        $this->assertSame([false, true], [$all['patches'][0]['too_large'], str_contains($all['patches'][0]['patch'], 'GIT binary patch')]);
+        $wide = [];
+        for ($i = 0; $i < 6; $i++) {
+            $wide["wide$i.txt"] = random_bytes(1_000_000);
+        }
+        $large = $this->as($this->root) ? $this->pushed($wide + self::FILES, 'c') : 0;
+        $this->as($this->otto);
+        $gone = $this->qm->proposals->propose($large, 2, 'Fewer', [], array_keys($wide));
+        $this->assertSame([true, '', 6], [$gone['patches'][0]['too_large'], $gone['patches'][0]['patch'], count($gone['patches'][0]['files'])]);
+    }
+
     public function testADamagedOrMislaidPushIsRefused(): void
     {
         $body = self::commit(self::FILES);

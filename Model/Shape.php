@@ -8,6 +8,8 @@ use InvalidArgumentException;
 final class Shape
 {
     private const NAME = '/\A[a-z0-9]+(?:-[a-z0-9]+)*\z/';
+    /** A larger file with settings was not written by hand. Lists in PHP take fifty times the room they have in a file. */
+    private const JSON_MAX = 262_144;
 
     /**
      * Puts files where a package has them. One skill becomes a package of one, and a folder around everything goes.
@@ -73,11 +75,18 @@ final class Shape
         return $skills;
     }
 
+    /** A file with settings, or null when it is no JSON or too large to be read. */
+    public static function json(string $bytes): ?array
+    {
+        $data = strlen($bytes) > self::JSON_MAX ? null : json_decode($bytes, true);
+        return is_array($data) ? $data : null;
+    }
+
     /** One sentence about the package, from its manifest or its only skill. */
     public static function about(array $contents): string
     {
         foreach (['.claude-plugin/plugin.json', '.codex-plugin/plugin.json', 'plugin.json'] as $path) {
-            $said = json_decode($contents[$path][0] ?? '', true)['description'] ?? null;
+            $said = self::json($contents[$path][0] ?? '')['description'] ?? null;
             if (is_string($said) && trim($said) !== '') {
                 return mb_strimwidth(trim(mb_scrub($said)), 0, 1000, '…');
             }
@@ -127,7 +136,7 @@ final class Shape
         $said = [];
         $places = [];
         foreach ($contents as $path => [$bytes]) {
-            if (strlen($bytes) < 400_000 && !str_contains($bytes, "\0") && preg_match_all('~(?<![\w.])(?:\~/(?:Projects|Documents|Desktop|Code|code|src|dev|work|repos?)/[\w.-]+|/(?:home|Users)/[a-z][\w.-]*|\$HOME/(?:Projects|Documents|Code|code|src|dev)/[\w.-]+)~', $bytes, $m)) {
+            if (count($places) < 300 && strlen($bytes) < 400_000 && !str_contains($bytes, "\0") && preg_match_all('~(?<![\w.])(?:\~/(?:Projects|Documents|Desktop|Code|code|src|dev|work|repos?)/[\w.-]+|/(?:home|Users)/[a-z][\w.-]*|\$HOME/(?:Projects|Documents|Code|code|src|dev)/[\w.-]+)~', $bytes, $m)) {
                 foreach (array_unique($m[0]) as $place) {
                     $places[$place][] = (string) $path;
                 }
@@ -167,8 +176,9 @@ final class Shape
     public static function upstream(array $contents): array
     {
         $true = [];
+        $size = 0;
         foreach ($contents as $record => [$bytes]) {
-            if (!preg_match('~\A((?:[^/]+/)*)UPSTREAM\z~', (string) $record, $m) || strlen($bytes) > 400_000) {
+            if (!preg_match('~\A((?:[^/]+/)*)UPSTREAM\z~', (string) $record, $m) || ($size += strlen($bytes)) > 400_000) {
                 continue;
             }
             preg_match_all('/^(repo|from|commit) (\S+)$/m', $bytes, $facts, PREG_SET_ORDER);

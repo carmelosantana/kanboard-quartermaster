@@ -110,13 +110,20 @@ final class Access
         return ($this->acting === 0 || $this->pushes) && $this->leads($user, $project);
     }
 
+    /** May this account make packages anywhere here? */
+    public function addsSomewhere(int $user): bool
+    {
+        return $this->mayAdd($user, 0) || array_filter(array_keys($this->projects($user)), fn (int $project): bool => $this->mayAdd($user, $project)) !== [];
+    }
+
     /** Nobody manages anything through a computer's token. */
     public function manages(int $user, int $project): bool
     {
         return $this->acting === 0 && $this->leads($user, $project);
     }
 
-    private function leads(int $user, int $project): bool
+    /** What the role of an account allows, whoever asks. */
+    public function leads(int $user, int $project): bool
     {
         return $project === 0 ? $this->siteManager($user) : $this->role($user, $project) === Role::PROJECT_MANAGER;
     }

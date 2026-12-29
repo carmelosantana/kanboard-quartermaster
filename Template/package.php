@@ -1,7 +1,7 @@
 <?php
 $qm = $this->quartermaster; $p = $package; $id = ['package_id' => $p['id']]; $git = $p['owner'] === 'git';
 $new = $version['state'] === 'saved';
-$runs = \Kanboard\Plugin\Quartermaster\Model\Risks::running($version['risks']);
+$runs = \Kanboard\Plugin\Quartermaster\Model\Risks::programs($version['risks']);
 ?>
 <div class="qm" data-qm-page="package">
 <?= $this->render('Quartermaster:parts/head', ['heading' => $p['name'], 'tab' => $tab, 'waits' => $waits, 'sub' => $qm->raw($p['about'])]) ?>

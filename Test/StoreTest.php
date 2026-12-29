@@ -19,7 +19,7 @@ final class StoreTest extends QuartermasterTestCase
         $this->assertSame(self::skill(), $this->s->file($id, 'skills/prune/SKILL.md')['text']);
         $this->assertSame(['skills/prune/SKILL.md', 'skills/prune/empty', 'skills/prune/odd.dat', 'skills/prune/run.sh'], array_column($this->s->version($id)['files'], 'path'));
         $this->assertSame([['name' => 'prune', 'about' => 'How to prune an apple tree.']], $this->s->version($id)['skills']);
-        $this->assertSame(['skills/prune/odd.dat', 'skills/prune/run.sh'], array_column($this->s->version($id)['risks'], 'path'), 'a file nobody knows counts as a program');
+        $this->assertSame(['file skills/prune/empty', 'program skills/prune/odd.dat', 'program skills/prune/run.sh'], array_map(static fn (array $r): string => $r['kind'].' '.$r['path'], $this->s->version($id)['risks']), 'a file nobody knows counts as a program, and next to one every file but a text counts');
         $this->assertSame(1, (int) $this->qm->db->value('SELECT COUNT(*) FROM qm_trees'));
     }
 
@@ -177,7 +177,35 @@ final class StoreTest extends QuartermasterTestCase
         $this->s->agentReview($this->orchard, false);
         $this->assertSame(2, $this->as($this->bot)->save($own, 1, ['skills/prune/SKILL.md' => self::skill(text: 'Calm words')])['package']['released']);
         $this->assertSame(2, $this->as($this->bot)->save($own, 2, ['skills/prune/run.sh' => 'echo'])['package']['released'], 'a script waits');
+        $hook = json_encode(['hooks' => ['Stop' => [['hooks' => [['type' => 'command', 'command' => 'sh ${CLAUDE_PLUGIN_ROOT}/assets/*.txt']]]]]]);
+        $this->as($this->mia)->save($own, 3, ['hooks/hooks.json' => $hook, 'assets/a.txt' => 'one']);
+        $this->s->release($own, 4);
+        $this->assertSame(4, $this->as($this->bot)->save($own, 4, ['assets/a.txt' => 'two'])['package']['released'], 'a file that a hook may start waits');
+        $this->as($this->mia)->release($own, 5);
+        $this->container['projectUserRoleModel']->changeUserRole($this->orchard, $this->mia, \Kanboard\Core\Security\Role::PROJECT_MEMBER);
+        $this->assertSame(5, $this->as($this->bot)->save($own, 5, ['UPSTREAM' => 'x'])['package']['released'], 'a rule ends with the manager who made it');
+        $this->assertTrue($this->as($this->root)->agentReview($this->orchard)['on'], 'and the switch says so');
+        $this->as($this->root);
         $this->assertSame(['released by rule'], array_values(array_filter(array_column($this->as($this->mia)->history($own)['events'], 'what'), static fn (string $w): bool => $w === 'released by rule')));
+    }
+
+    /** What is checked has to be true when it is written, also when two people work at the same moment. */
+    public function testNobodyWritesOverWhatSomeoneElseJustDecided(): void
+    {
+        $id = $this->make()['package']['id'];
+        $give = fn () => $this->qm->sources->own($id, 'git', 'git.example.org/ada/skills', 'apples', 'main');
+        $this->meanwhile('SELECT body FROM qm_blobs', $give);
+        $this->refused(fn () => $this->s->save($id, 1, ['a.md' => 'x']), 'who owns this package');
+        $this->assertSame(['git', 1], [$this->s->package($id)['owner'], $this->s->package($id)['head']]);
+        $this->qm->sources->own($id, 'board');
+        $p = $this->qm->proposals->propose($id, 1, 'Say more', ['a.md' => 'x']);
+        $this->meanwhile('SELECT r.*, p.name', fn () => $this->qm->proposals->decline($p['id']));
+        $this->refused(fn () => $this->qm->proposals->accept($p['id']), 'closed already');
+        $this->assertSame(['withdrew', 1], [$this->qm->proposals->proposal($p['id'])['state'], $this->s->package($id)['head']]);
+        $p = $this->qm->proposals->propose($id, 1, 'Say more', ['a.md' => 'x']);
+        $this->meanwhile('SELECT r.*, p.name', fn () => $this->qm->proposals->accept($p['id']));
+        $this->refused(fn () => $this->qm->proposals->decline($p['id']), 'closed already');
+        $this->assertSame('accepted', $this->qm->proposals->proposal($p['id'])['state']);
     }
 
     public function testDeletingTakesTheNameAndLeavesOnlyTheHistory(): void

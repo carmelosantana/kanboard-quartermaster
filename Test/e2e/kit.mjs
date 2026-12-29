@@ -5,7 +5,8 @@ import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
-export const URL_BOARD = process.env.QM_BOARD ?? 'http://127.0.0.1:18431/';
+export const STACK = process.env.QM_STACK ?? 'kb-e2e-quartermaster';
+export const URL_BOARD = process.env.QM_BOARD ?? `http://127.0.0.1:${process.env.QM_PORT ?? 18431}/`;
 export const here = dirname(fileURLToPath(import.meta.url));
 export const client = join(here, '../../client/quartermaster.mjs');
 export const out = process.env.OUT ?? join(here, 'out');
@@ -78,7 +79,7 @@ export async function people() {
   return Object.fromEntries(Object.entries(ids).map(([k, v]) => [k, Number(v)]));
 }
 
-export const inside = (...args) => run('docker', ['exec', 'kb-e2e-quartermaster', ...args]).then(r => { if (r.code) throw new Error(r.out + r.err); return r.out.trim(); });
+export const inside = (...args) => run('docker', ['exec', STACK, ...args]).then(r => { if (r.code) throw new Error(r.out + r.err); return r.out.trim(); });
 export const sql = text => inside('php', '-r', '$d = new PDO("sqlite:/var/www/app/data/db.sqlite"); $d->setAttribute(PDO::ATTR_ERRMODE, 2); echo $d->exec($argv[1]);', text);
 
 /** Kanboard's own pages as a signed-in person sends them: with a session, a form and its token, but no JavaScript. */

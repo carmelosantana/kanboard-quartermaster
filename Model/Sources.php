@@ -56,7 +56,7 @@ final class Sources
             $last = (string) ($old['commit'] ?? '');
             $known = array_column($this->app->store->files($head['tree']), 3, 3);
             if ($head['tree'] === $tree->hash) {
-                $this->app->db->update('qm_packages', ['source' => Store::json(['commit' => $commit] + $source), 'checked_at' => $this->app->now(), 'trouble' => ''], (int) $package['id']);
+                $this->app->db->write(fn () => $this->arrived((int) $package['id'], ['commit' => $commit] + $source));
                 $this->app->proposals->settle((int) $package['id']);
                 return ['state' => 'same', 'package_id' => (int) $package['id'], 'version' => (int) $head['number'], 'last_commit' => $last];
             }
@@ -90,7 +90,10 @@ final class Sources
      */
     public function look(mixed $address, mixed $ref = '', mixed $path = ''): array
     {
-        $this->app->access->user();
+        // It makes this server fetch something, so it is for those who can bring it in.
+        if (!$this->app->access->addsSomewhere($this->app->access->user())) {
+            throw new AccessDeniedException();
+        }
         $at = GitHub::address($address);
         $repository = $this->github()->repository($at['owner'], $at['name']);
         $ref = is_string($ref) && $ref !== '' ? $ref : ($at['ref'] ?: $repository['default']);
@@ -321,13 +324,24 @@ final class Sources
             if ($package === null) {
                 [$package, $version] = $this->app->packages->create($name, $project ?: null, 'git', $contents, $user, $facts);
             } else {
-                $this->app->db->update('qm_packages', ['source' => Store::json($source), 'checked_at' => $this->app->now(), 'trouble' => ''], (int) $package['id']);
+                $this->arrived((int) $package['id'], $source);
                 $version = $this->app->packages->add((int) $package['id'], (int) $package['head'], $contents, $user, $facts);
             }
             $this->app->proposals->settle((int) $package['id']);
             $saved = $this->app->service->saved($this->app->packages->find((int) $package['id']), $version, $contents);
             return ['state' => $version === null ? 'same' : 'new', 'package_id' => (int) $package['id'], 'version' => $saved['version']['number'], 'warnings' => $saved['warnings'], 'last_commit' => $source['commit']];
         });
+    }
+
+    /** Notes the commit a copy came from, inside a write transaction. Only while the package still comes from that place. */
+    private function arrived(int $package, array $source): void
+    {
+        $this->app->store->lock();
+        $now = $this->app->db->hold('qm_packages', 'id = ?', [$package]);
+        if ($now === null || $now['owner'] !== 'git' || !$this->samePlace($this->json($now), $source)) {
+            throw new InvalidArgumentException('Someone just changed where this package comes from. Look at it again.');
+        }
+        $this->app->db->update('qm_packages', ['source' => Store::json($source), 'checked_at' => $this->app->now(), 'trouble' => ''], $package);
     }
 
     /**

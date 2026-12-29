@@ -11,6 +11,27 @@ use Kanboard\Plugin\Quartermaster\Model\Service;
 use Kanboard\Plugin\Quartermaster\Plugin;
 use KanboardTests\units\Base;
 
+final class Meanwhile extends \PDOStatement
+{
+    public static string $after = '';
+    public static ?\Closure $do = null;
+
+    protected function __construct()
+    {
+    }
+
+    public function execute(?array $params = null): bool
+    {
+        $done = parent::execute($params);
+        if (self::$do !== null && str_contains($this->queryString, self::$after)) {
+            $do = self::$do;
+            self::$do = null;
+            $do();
+        }
+        return $done;
+    }
+}
+
 /**
  * One Kanboard with a clock that stands still. root (1) is the site admin. mia manages Orchard, tom is a member there,
  * vera only looks on, otto is on no project, and bot is an agent with the role of a manager in Orchard.
@@ -57,6 +78,7 @@ abstract class QuartermasterTestCase extends Base
     {
         // Postgres drops the database only when nobody holds the connection any more.
         // The dispatcher keeps the plugin's listener, and the test case would keep the dispatcher.
+        Meanwhile::$do = null;
         unset($this->qm, $this->s, $this->dispatcher);
         parent::tearDown();
         gc_collect_cycles();
@@ -67,6 +89,17 @@ abstract class QuartermasterTestCase extends Base
         $this->container['userSession']->initialize($this->container['userModel']->getById($user));
         $this->container['memoryCache']->flush();
         return $this->s;
+    }
+
+    /**
+     * Lets something happen in the middle of a request: right after its next question to the database that holds these
+     * words. Two people at the same moment, without waiting for luck.
+     */
+    protected function meanwhile(string $after, callable $do): void
+    {
+        Meanwhile::$after = $after;
+        Meanwhile::$do = $do(...);
+        $this->container['db']->getConnection()->setAttribute(\PDO::ATTR_STATEMENT_CLASS, [Meanwhile::class, []]);
     }
 
     /** Files as the API takes them. */

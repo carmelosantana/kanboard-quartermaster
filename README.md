@@ -86,9 +86,24 @@ server, a permission or a command that runs while a skill loads. When Quartermas
 header is written in an unusual way, a kind of file it does not know, or settings outside a folder such as `assets` or
 `references`.
 
+A command can pick the file it starts while it runs, and nobody sees that from outside. So once something in a package can
+run, a change to any other file in it asks as well. Only what an agent reads stays words: Markdown, files such as `LICENSE`,
+and the lines of a manifest that describe the package. Those count too when a hook, a server or a command that starts by
+itself is not a plain line that names its files, for example `sh assets/*`.
+
+Two things stay up to you. A program you accepted may read the texts next to it, or download something, so read programs
+before you say yes. And an agent follows a text in plain words too: new commands, addresses and folders in a text are
+listed and ask again, but no list finds every way to say something.
+
 What a computer sends back is a suggestion, also when its person may save. `push` is the one exception. It brings new
 versions of packages that Git owns, for the packages its person manages, and they wait for a release like any other. A
 computer may do that only after its person allowed it, one computer at a time.
+
+Whoever may suggest can do so for free, so there is a limit: 3 MB in one suggestion, and 100 suggestions or 30 MB of them for
+one account. Closed ones make room first.
+
+A manager may let the words that agents save go out without a release by hand. Anything that can run still waits, and the
+rule ends when that person no longer manages the project.
 
 Everything else a person may do, they may also do over the API and MCP with their own token, and that includes releasing.
 Quartermaster knows from the Agents plugin which accounts are agents. Without that plugin an agent's account counts as a
@@ -109,8 +124,6 @@ the answer someone gave still counts, a no as well as a yes.
 - **Archives are read as data.** Links, paths out of the folder and very large archives are refused.
 - **A question about news is one small request** of 32 bytes in the answer, so 15 minutes apart costs nothing.
 - **When Kanboard is away**, everything installed keeps working and the client exits with 3.
-
-A yes is about the files in a package. It says nothing about what a program in it downloads later, so read what can run.
 
 ## MCP tools
 

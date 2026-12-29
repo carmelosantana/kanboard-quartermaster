@@ -15,12 +15,12 @@ $where = function (string $id) use ($qm, $places, $v): void { ?>
     <p class="qm-dim"><?= t('Commit') ?> <code><?= substr($found['commit'], 0, 12) ?></code> (<?= $qm->raw($found['ref']) ?>)<?php if ($found['licence'] !== ''): ?>, <?= t('licence %s', $found['licence']) ?><?php else: ?>, <?= t('no licence is named') ?><?php endif ?></p>
     <?= $qm->form('import', ['address' => $address, 'commit' => $found['commit'], 'ref' => $found['ref']]) ?>
         <ul class="qm-list">
-        <?php foreach ($found['packages'] as $i => $p): $usable = in_array($p['state'], ['new', 'changed'], true); $runs = \Kanboard\Plugin\Quartermaster\Model\Risks::running($p['new_risks']); ?>
+        <?php foreach ($found['packages'] as $i => $p): $usable = in_array($p['state'], ['new', 'changed'], true); ?>
             <li>
                 <label class="qm-check"><input type="checkbox" name="paths[]" value="<?= $qm->raw($p['path']) ?>"<?= $usable ? '' : ' disabled' ?>> <b><?= $qm->raw($p['name']) ?></b> <?= $qm->chip($p['state']) ?></label>
                 <?php if ($p['problem'] !== ''): ?><p class="qm-bad"><?= $qm->raw($p['problem']) ?></p><?php endif ?>
                 <?php if ($usable): ?>
-                <p class="qm-dim"><?= count($p['skills']) === 1 ? t('1 skill') : t('%d skills', count($p['skills'])) ?>, <?= count($p['files']) === 1 ? t('1 changed file') : t('%d changed files', count($p['files'])) ?>, <?= $runs === [] ? t('nothing new that can run') : t('%d new things that can run', count($runs)) ?></p>
+                <p class="qm-dim"><?= count($p['skills']) === 1 ? t('1 skill') : t('%d skills', count($p['skills'])) ?>, <?= count($p['files']) === 1 ? t('1 changed file') : t('%d changed files', count($p['files'])) ?>. <?= $qm->news($p['new_risks']) ?></p>
                 <?php if ($p['new_risks'] !== []): ?><details><summary><?= t('What it can do') ?></summary><?= $this->render('Quartermaster:parts/risks', ['risks' => $p['new_risks']]) ?></details><?php endif ?>
                 <details><summary><?= t('What changes') ?></summary><?= $this->render('Quartermaster:parts/changes', ['files' => $p['files']]) ?></details>
                 <?php foreach (array_slice($p['warnings'], 0, 5) as $warning): ?><p class="qm-dim"><?= $qm->raw($warning) ?></p><?php endforeach ?>

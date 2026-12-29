@@ -116,7 +116,7 @@ final class People
         return [
             'packages' => array_map(fn (array $r): array => ['assignment_id' => (int) $r['assignment_id'], 'pinned' => (int) $r['pinned'], 'required' => (bool) $r['required']] + $this->app->service->view($r), $rows),
             'may_manage' => $this->app->access->manages($user, $project),
-            'agent_review' => (json_decode($this->app->state('review:'.$project), true)['agents'] ?? true) !== false,
+            'agent_review' => $this->app->service->ruleBy($project) === 0,
         ];
     }
 
@@ -224,15 +224,32 @@ final class People
         ];
     }
 
-    /** Writes down the yes that a version stood for when it came by itself, now that a computer takes it. */
-    public function took(int $user, array $entries): void
+    /**
+     * The set for a computer that takes it now. The yes a version stood for when it came by itself is written down. When
+     * its person says no at the same moment, that no counts: it is never written over, and the set is made anew.
+     */
+    public function take(int $user): array
     {
-        $yes = array_fill_keys(array_map(static fn (array $r): string => $r['package_id'].':'.$r['tree'], $this->app->db->all('SELECT package_id, tree FROM qm_decisions WHERE user_id = ? AND yes = 1', [$user])), true);
-        foreach ($entries as $e) {
-            if ($e['install'] !== null && !isset($yes[$e['package_id'].':'.$e['install']['tree']])) {
-                $this->put($user, $e['package_id'], $this->app->packages->version($e['package_id'], $e['install']['version']), true, 'auto');
+        for ($i = 0; $i < 5; $i++) {
+            $set = $this->set($user);
+            $takes = array_filter($set['entries'], static fn (array $e): bool => $e['install'] !== null);
+            $said = $this->answers($user);
+            $new = array_filter($takes, static fn (array $e): bool => !isset($said[$e['package_id'].':'.$e['install']['tree']]));
+            foreach ($new as $e) {
+                $this->receipt($user, $e['package_id'], $this->app->packages->version($e['package_id'], $e['install']['version']));
+            }
+            $said = $new === [] ? $said : $this->answers($user);
+            if (array_filter($takes, static fn (array $e): bool => ($said[$e['package_id'].':'.$e['install']['tree']] ?? 0) !== 1) === []) {
+                return $set;
             }
         }
+        throw new \RuntimeException('The answers of this person change faster than they can be read.');
+    }
+
+    /** @return array<string, int> "package:tree" => 1 for a yes, 0 for a no */
+    private function answers(int $user): array
+    {
+        return array_column(array_map(static fn (array $r): array => [$r['package_id'].':'.$r['tree'], (int) $r['yes']], $this->app->db->all('SELECT package_id, tree, yes FROM qm_decisions WHERE user_id = ?', [$user])), 1, 0);
     }
 
     /** Are these exact files ones that this person took? Also when the version was taken back since: an edited copy of it stays on a computer. */
@@ -263,8 +280,8 @@ final class People
     private function news(array $said, array $version): array
     {
         $known = [];
-        foreach ($said['versions'] as $v) {
-            array_push($known, ...$this->app->store->risks($v['tree']));
+        foreach (array_unique(array_column($said['versions'], 'tree')) as $tree) {
+            $known += array_column($this->app->store->risks($tree), null, 'key');
         }
         $origin = [];
         if ($said['versions'] !== []) {
@@ -279,7 +296,7 @@ final class People
                 $origin[] = 'It comes from another place now: '.$version['source'];
             }
         }
-        return ['risks' => Risks::fresh($this->app->store->risks($version['tree']), $known), 'origin' => $origin];
+        return ['risks' => Risks::fresh($this->app->store->risks($version['tree']), array_values($known)), 'origin' => $origin];
     }
 
     /** Released versions that wait for your yes, with what is new since the last one you accepted. */
@@ -328,7 +345,7 @@ final class People
         usort($said['versions'], static fn (array $a, array $b): int => (int) $b['number'] <=> (int) $a['number']);
         $last = $e['install'] ?? ($said['versions'] === [] ? null : ['version' => (int) $said['versions'][0]['number'], 'tree' => $said['versions'][0]['tree']]);
         $fresh = array_column($news['risks'], 'key', 'key');
-        $runs = array_map(static fn (array $r): array => $r + ['new' => isset($fresh[$r['key']])], Risks::running($this->app->store->risks($version['tree'])));
+        $runs = array_map(static fn (array $r): array => $r + ['new' => isset($fresh[$r['key']])], Risks::programs($this->app->store->risks($version['tree'])));
         return [
             'package_id' => $e['package_id'], 'name' => $e['name'], 'about' => $package['about'], 'project_id' => $e['project_id'], 'project' => $e['project'], 'required' => $e['required'],
             'version' => $e['offered']['version'], 'tree' => $e['offered']['tree'], 'have' => $e['install']['version'] ?? 0, 'compared_to' => $last['version'] ?? 0, 'note' => $version['note'], 'author' => $this->app->service->username((int) $version['author']), 'by_agent' => (bool) $version['by_agent'],
@@ -339,7 +356,7 @@ final class People
             // Everything in it that can run, new or not, so that "text only" is only said when it is true.
             'runs' => $runs, 'text_only' => $runs === [], 'by_itself' => $said['auto'],
             'skills' => $this->app->store->tree($version['tree'])['skills'],
-            'files' => array_map(static fn (array $f): array => array_diff_key($f, ['patch' => 1]), $this->app->service->compare($last['tree'] ?? null, $version['tree'])['files']),
+            'files' => array_map(static fn (array $f): array => array_diff_key($f, ['patch' => 1]), $this->app->service->compare($last['tree'] ?? null, $version['tree'], false)['files']),
             'url' => $this->app->link('decide', ['package_id' => $e['package_id'], 'version' => $e['offered']['version']]),
         ];
     }
@@ -376,6 +393,13 @@ final class People
         return ['package_id' => $id, 'version' => (int) $version['number'], 'accepted' => $accept];
     }
 
+    /** Writes down that something came by itself. What this person said about these files stays, a yes and a no. */
+    private function receipt(int $user, int $package, array $version): void
+    {
+        $this->app->db->insertOnce('qm_decisions', ['user_id' => $user, 'package_id' => $package, 'tree' => $version['tree'], 'number' => (int) $version['number'], 'yes' => 1, 'via' => 'auto', 'at' => $this->app->now()], 'user_id');
+    }
+
+    /** What a person says now replaces what they said before. Only their own words come here. */
     private function put(int $user, int $package, array $version, bool $yes, string $via): void
     {
         $values = ['number' => (int) $version['number'], 'yes' => (int) $yes, 'via' => $via, 'at' => $this->app->now()];
@@ -402,7 +426,7 @@ final class People
                 // What came by itself stays, so write down the yes it stood for.
                 foreach ($this->set($user)['entries'] as $e) {
                     if ($e['package_id'] === $id && $e['install'] !== null) {
-                        $this->put($user, $id, $this->app->packages->version($id, $e['install']['version']), true, 'auto');
+                        $this->receipt($user, $id, $this->app->packages->version($id, $e['install']['version']));
                     }
                 }
             }

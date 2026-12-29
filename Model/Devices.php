@@ -19,6 +19,8 @@ final class Devices
     private const MOST = 50;
     /** Bytes of contents in one answer. */
     private const FILES_MAX = 6 * 1024 * 1024;
+    /** Bytes that are kept of one report. */
+    private const REPORT_MAX = 1_000_000;
 
     public function __construct(private readonly Quartermaster $app)
     {
@@ -254,8 +256,7 @@ final class Devices
     /** Everything this computer should have, whole, with the files of each version. */
     public function set(array $device): array
     {
-        $set = $this->app->people->set((int) $device['user_id']);
-        $this->app->people->took((int) $device['user_id'], $set['entries']);
+        $set = $this->app->people->take((int) $device['user_id']);
         $trees = [];
         foreach ($set['entries'] as $e) {
             if ($e['install'] !== null) {
@@ -317,6 +318,9 @@ final class Devices
             'agents' => Store::json($this->rows($report['agents'] ?? [], ['agent', 'home', 'version', 'note'])),
             'warnings' => Store::json(array_slice(array_map(static fn (mixed $w): string => Input::text($w, 'warning', 500), array_values((array) ($report['warnings'] ?? []))), 0, 20)), 'seen_at' => $this->app->now(),
         ];
+        if (strlen(Store::json([$rows, $facts])) > self::REPORT_MAX) {
+            throw new InvalidArgumentException('This report is longer than 1 MB.');
+        }
         $this->app->db->write(function () use ($device, $rows, $facts): void {
             $id = (int) $device['id'];
             $this->app->db->update('qm_devices', $facts, $id);

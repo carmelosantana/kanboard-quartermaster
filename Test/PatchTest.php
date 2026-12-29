@@ -34,7 +34,7 @@ final class PatchTest extends TestCase
             file_put_contents("$root/$path", $bytes);
             chmod("$root/$path", $x ? 0755 : 0644);
         }
-        file_put_contents($this->dir.'/p', Patch::between($old, $new));
+        file_put_contents($this->dir.'/p', (new Patch())->between($old, $new));
         exec('cd '.escapeshellarg($root).' && GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git init -q . && git apply '.escapeshellarg($this->dir.'/p').' 2>&1', $out, $code);
         $this->assertSame(0, $code, implode("\n", $out)."\n".mb_scrub((string) file_get_contents($this->dir.'/p')));
         $have = [];
@@ -84,13 +84,54 @@ final class PatchTest extends TestCase
         $this->assertLessThan(3, microtime(true) - $start);
     }
 
+    /** Lines cost far more memory than bytes, and comparing costs far more time. Both have an end, and the patch stays right. */
+    public function testManyLinesTakeLittleMemoryAndTime(): void
+    {
+        $a = str_repeat("\n", 400_000);
+        $far = implode('', array_map(static fn (int $i): string => ($i * 7919 % 9973)."\n", range(1, 30_000)));
+        $near = "first\n".substr($far, 0, 90_000)."middle\n".substr($far, 90_000);
+        foreach ([['', $a], [$a, ''], [$a, str_repeat("x\n", 400_000)], [$a.'end', 'start'.$a], [$far, strrev($far)], [$far, $near], ["a\n".$far."b", "a\n".strrev($far)."b"]] as $i => [$old, $new]) {
+            gc_collect_cycles();
+            $before = memory_get_usage();
+            memory_reset_peak_usage();
+            $from = hrtime(true);
+            $hunks = (new Patch())->hunks($old, $new);
+            $this->assertLessThan(25, (memory_get_peak_usage() - $before) / 1e6, "MB, $i");
+            $this->assertLessThan(2, (hrtime(true) - $from) / 1e9, "seconds, $i");
+            $this->assertNotNull($hunks);
+            $this->assertSame(sha1($new), sha1($this->applied(['f' => [$old, false]], ['f' => [$new, false]])['f'][0] ?? ''), (string) $i); // a difference of so many lines takes minutes to show
+        }
+    }
+
+    /** One comparison of a whole package has one end, however many files are in it. */
+    public function testTheWorkForManyFilesHasAnEnd(): void
+    {
+        $old = $new = [];
+        mt_srand(3);
+        for ($i = 0; $i < 60; $i++) {
+            $lines = array_map(static fn (): string => (string) mt_rand(0, 40), range(1, 5000));
+            $old["f$i"] = [implode("\n", $lines), false];
+            shuffle($lines);
+            $new["f$i"] = [implode("\n", $lines), false];
+        }
+        $sorted = static function (array $files): array {
+            ksort($files);
+            return $files;
+        };
+        $from = hrtime(true);
+        $this->assertNotNull((new Patch())->between($old, $new));
+        $this->assertLessThan(3, (hrtime(true) - $from) / 1e9);
+        $this->assertNull((new Patch(room: 10_000))->between($old, $new), 'no half patch');
+        $this->assertSame(sha1(serialize($sorted($new))), sha1(serialize($this->applied($old, $new))));
+    }
+
     public function testTwoAddedLinesAreTwoAddedLines(): void
     {
         $changes = static fn (string $text): array => array_values(array_filter(explode("\n", $text), static fn (string $l): bool => $l !== '' && in_array($l[0], ['+', '-'], true)));
         foreach ([60, 5000] as $length) {
             $old = implode("\n", range(1, $length))."\n";
-            $this->assertSame(['+first', '+second'], $changes(Patch::hunks($old, str_replace("\n30\n", "\n30\nfirst\nsecond\n", $old))), "$length lines");
+            $this->assertSame(['+first', '+second'], $changes((new Patch())->hunks($old, str_replace("\n30\n", "\n30\nfirst\nsecond\n", $old))), "$length lines");
         }
-        $this->assertSame(['-2', '+two', '+six'], $changes(Patch::hunks("1\n2\n3\n4\n5\n", "1\ntwo\n3\n4\n5\nsix\n")));
+        $this->assertSame(['-2', '+two', '+six'], $changes((new Patch())->hunks("1\n2\n3\n4\n5\n", "1\ntwo\n3\n4\n5\nsix\n")));
     }
 }

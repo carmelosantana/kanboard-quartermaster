@@ -15,7 +15,7 @@
         </div>
         <?php if ($a['note'] !== '' || $a['about'] !== ''): ?><p><?= $qm->raw(mb_strimwidth($a['note'] !== '' ? $a['note'] : $a['about'], 0, 260, '…')) ?></p><?php endif ?>
         <?php foreach ($a['new_origin'] as $origin): ?><p class="qm-bad"><?= $qm->raw($origin) ?></p><?php endforeach ?>
-        <p><?= $new !== [] ? '<b>'.(count($new) === 1 ? t('1 new thing can run.') : t('%d new things can run.', count($new))).'</b>' : ($a['text_only'] ? t('Text only.') : t('Nothing new that can run.')) ?>
+        <p><?= $new !== [] ? '<b>'.$qm->news($new).'</b>' : ($a['text_only'] ? t('Text only.') : $qm->news([])) ?>
             <?php if ($words > 0): ?><?= $words === 1 ? t('1 new command, address or folder in the text.') : t('%d new commands, addresses or folders in the text.', $words) ?><?php endif ?></p>
         <?php if ($a['new_risks'] !== []): ?><details><summary><?= t('Show them') ?></summary><?= $this->render('Quartermaster:parts/risks', ['risks' => $a['new_risks']]) ?></details><?php endif ?>
         <p class="qm-dim"><?= $a['project'] === '' ? '' : $qm->raw($a['project']).' · ' ?><?= t('by %s', $a['author']) ?><?= $a['by_agent'] ? ' ('.t('agent').')' : '' ?>, <?= t('released by %s', $a['released_by']) ?> · <?= $qm->link(t('Read all of it, or say no'), 'decide', ['package_id' => $a['package_id'], 'version' => $a['version']]) ?></p>

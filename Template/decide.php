@@ -9,9 +9,9 @@
 <?php if ($a['note'] !== ''): ?><p><?= $qm->raw($a['note']) ?></p><?php endif ?>
 <?php foreach ($a['new_origin'] as $origin): ?><p class="qm-note" data-tone="bad"><?= $qm->icon('warn') ?><span><?= $qm->raw($origin) ?></span></p><?php endforeach ?>
 <section class="qm-card">
-    <h3><?= $new !== [] ? (count($new) === 1 ? t('1 new thing can run') : t('%d new things can run', count($new))) : ($a['text_only'] ? t('Text only') : t('Nothing new that can run')) ?></h3>
+    <h3><?= rtrim($new === [] && $a['text_only'] ? t('Text only') : $qm->news($new), '.') ?></h3>
     <?php if ($new !== []): ?><?= $this->render('Quartermaster:parts/risks', ['risks' => $new]) ?><?php elseif ($a['text_only']): ?><p><?= t('No program, hook or server is in it. An agent still follows what the text says.') ?></p><?php endif ?>
-    <?php if (count($a['runs']) > count($new)): ?><details><summary><?= t('Everything in it that can run (%d)', count($a['runs'])) ?></summary><?= $this->render('Quartermaster:parts/risks', ['risks' => $a['runs']]) ?></details><?php endif ?>
+    <?php if (count($a['runs']) > count(\Kanboard\Plugin\Quartermaster\Model\Risks::programs($new))): ?><details><summary><?= t('Everything in it that can run (%d)', count($a['runs'])) ?></summary><?= $this->render('Quartermaster:parts/risks', ['risks' => $a['runs']]) ?></details><?php endif ?>
 </section>
 <?php if ($words !== []): ?><section class="qm-card"><h3><?= t('New in what the text tells an agent') ?></h3><?php if (count($words) > 20): ?><details><summary><?= t('Show all %d', count($words)) ?></summary><?php endif ?><?= $this->render('Quartermaster:parts/risks', ['risks' => $words]) ?><?php if (count($words) > 20): ?></details><?php endif ?></section><?php endif ?>
 <section class="qm-card"><h3><?= t('What changes') ?> <small><?= count($difference['files']) === 1 ? t('1 file') : t('%d files', count($difference['files'])) ?></small></h3><?= $this->render('Quartermaster:parts/changes', ['files' => $difference['files'], 'package_id' => $package['id'], 'number' => $a['version']]) ?></section>

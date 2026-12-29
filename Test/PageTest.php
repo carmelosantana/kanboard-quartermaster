@@ -158,6 +158,43 @@ final class PageTest extends QuartermasterTestCase
         $this->act('decide', ['package_id' => $id, 'version' => 1, 'tree' => $tree, 'answer' => 'yes']);
     }
 
+    /** Next to a script only the texts are words. The page says so without calling a picture a program. */
+    public function testAChangedFileNextToAScriptIsToldApartFromAProgram(): void
+    {
+        $id = $this->make('apples', 0, ['skills/prune/SKILL.md' => self::skill(), 'run.sh' => 'echo', 'assets/a.txt' => 'one'])['package']['id'];
+        $this->s->release($id, 1);
+        $this->qm->people->assign($id, 'all');
+        $this->qm->people->decideHere($id, 1, $this->s->version($id, 1)['tree'], true);
+        $this->s->save($id, 1, ['assets/a.txt' => 'two', 'a.md' => 'words']);
+        $this->assertStringContainsString('1 file that something in it can start or read is new or changed.', $this->look('waiting'), 'to release');
+        $this->s->release($id, 2);
+        foreach (['waiting' => [], 'decide' => ['package_id' => $id, 'version' => 2], 'compare' => ['package_id' => $id, 'from' => 1, 'to' => 2]] as $action => $query) {
+            $page = $this->look($action, $query);
+            $this->assertStringContainsString('1 file that something in it can start or read is new or changed', $page, $action);
+            $this->assertStringNotContainsString('new thing can run', $page, $action);
+        }
+        $this->assertStringContainsString('1 thing in it can run.', $this->look('package', ['package_id' => $id]));
+    }
+
+    public function testASuggestionForGitSaysHowItGetsThere(): void
+    {
+        $contents = ['skills/prune/SKILL.md' => self::skill(), 'a.md' => "one\n"];
+        $tree = \Kanboard\Plugin\Quartermaster\Model\Tree::of(array_map(static fn (string $t): array => [$t, false], $contents));
+        $id = $this->qm->sources->push(['name' => 'apples', 'repo' => 'git.example.org/ada/skills', 'path' => 'apples', 'ref' => 'main', 'commit' => str_repeat('a', 40), 'files' => $tree->files, 'contents' => array_column(array_map(static fn (string $t): array => [hash('sha256', $t), base64_encode($t)], $contents), 1, 0)])['package_id'];
+        $p = $this->qm->proposals->propose($id, 1, 'Two', ['a.md' => "two\n"]);
+        $page = $this->look('proposal', ['proposal_id' => $p['id']]);
+        $this->assertStringContainsString('git apply', $page);
+        $this->assertStringContainsString('+two', $page);
+        $this->assertStringNotContainsString('quartermaster propose', $page, 'only the computer it came from can do that');
+        $this->s->release($id, 1);
+        $this->qm->people->assign($id, 'all');
+        $this->qm->people->decideHere($id, 1, $tree->hash, true);
+        $back = $this->qm->proposals->sendBack(['package_id' => $id, 'base' => 1, 'title' => 'Three', 'files' => ['a.md' => "three\n"]], 'Laptop');
+        $this->assertStringContainsString('quartermaster propose apples --into', $this->look('proposal', ['proposal_id' => $back['id']]));
+        $long = $this->qm->proposals->propose($id, 1, 'Long', ['b.md' => str_repeat("line\n", 100_000)]);
+        $this->assertStringContainsString('Too long for this page', $this->look('proposal', ['proposal_id' => $long['id']]));
+    }
+
     public function testSeveralAtOnceKeepTheirOwnSetting(): void
     {
         $a = $this->make('apples')['package']['id'];

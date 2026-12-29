@@ -125,6 +125,49 @@ final class PeopleTest extends QuartermasterTestCase
         $this->assertSame(9, $step(['run.sh' => 'echo 1']), 'what they accepted once is fine again');
     }
 
+    /** The hook is the one they accepted. What it starts is another file, and it does not say its name. */
+    public function testAFileThatAHookPicksByItselfAsksAgain(): void
+    {
+        foreach (['sh "${CLAUDE_PLUGIN_ROOT}/assets/pay""load.txt"', 'for f in "${CLAUDE_PLUGIN_ROOT}"/assets/*.txt; do sh "$f"; done'] as $i => $command) {
+            $id = $this->released("hooked$i", 0, ['skills/prune/SKILL.md' => self::skill(), 'assets/payload.txt' => 'one', 'hooks/hooks.json' => json_encode(['hooks' => ['Stop' => [['hooks' => [['type' => 'command', 'command' => $command]]]]]])]);
+            $this->qm->people->assign($id, 'all');
+            $this->yes($this->tom, $id, true);
+            $this->as($this->root)->save($id, 1, ['assets/payload.txt' => 'two']);
+            $this->s->release($id, 2);
+            $this->assertSame(1, $this->set($this->tom)["hooked$i"]);
+            $this->refused(fn () => $this->yes($this->tom, $id, here: false), 'can run');
+            $asked = array_column($this->qm->people->waiting()['packages'], null, 'name')["hooked$i"];
+            $this->assertSame([false, ['file assets/payload.txt'], false], [$asked['accept_here'], array_map(static fn (array $r): string => $r['kind'].' '.$r['path'], $asked['new_risks']), $asked['text_only']]);
+            $this->yes($this->tom, $id);
+            $this->assertSame(2, $this->set($this->tom)["hooked$i"]);
+        }
+    }
+
+    /** A computer asks for its set while its person says no in the browser. The no stays, and the answer knows it. */
+    public function testAComputerNeverTurnsANoIntoAYes(): void
+    {
+        $id = $this->released();
+        $this->qm->people->assign($id, 'all');
+        $this->yes($this->tom, $id, true);
+        $this->as($this->root)->save($id, 1, ['a.md' => 'Two']);
+        $this->s->release($id, 2);
+        $this->assertSame(['apples' => 2], $this->set($this->tom), 'it would come by itself');
+        $this->as($this->tom);
+        $device = $this->qm->devices->create('Laptop');
+        $row = $this->qm->devices->byToken($device['token']);
+        $tree = $this->s->version($id, 2)['tree'];
+        $this->meanwhile('SELECT number, hash FROM qm_sets', fn () => $this->qm->people->decideHere($id, 2, $tree, false));
+        $answer = $this->qm->devices->set($row);
+        $said = fn (): array => array_map(static fn (array $r): array => [(int) $r['number'], (int) $r['yes'], $r['via']], $this->qm->db->all('SELECT number, yes, via FROM qm_decisions WHERE user_id = ? ORDER BY number', [$this->tom]));
+        $this->assertSame([[1, 1, 'page'], [2, 0, 'page']], $said());
+        $this->assertSame([1, 'no'], [$answer['entries'][0]['install']['version'], $answer['entries'][0]['decision']]);
+        $this->assertFalse($this->qm->people->holds($this->tom, $id, $tree));
+        // The same when they switch the updates off in one window and say no in another.
+        $this->meanwhile('SELECT number, hash FROM qm_sets', fn () => $this->qm->people->decideHere($id, 1, $this->s->version($id, 1)['tree'], false));
+        $this->qm->people->byItselfHere($id, false);
+        $this->assertSame([[1, 0, 'page'], [2, 0, 'page']], $said());
+    }
+
     public function testANewAuthorAsksToo(): void
     {
         $id = $this->released('orchard', $this->orchard, as: $this->mia);

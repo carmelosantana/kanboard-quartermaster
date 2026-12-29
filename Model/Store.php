@@ -65,7 +65,13 @@ final class Store
         return $contents;
     }
 
-    /** Clears trees that no version, proposal or decision names, then contents that no tree names. */
+    /** Bytes that the lists of a version take. */
+    public function lists(string $tree): int
+    {
+        return (int) $this->db->value('SELECT LENGTH(files) + LENGTH(risks) + LENGTH(skills) FROM qm_trees WHERE hash = ?', [$tree]);
+    }
+
+    /** Clears trees that no version and no suggestion names, then contents that no tree names. */
     public function sweep(): int
     {
         return $this->db->write(function (): int {

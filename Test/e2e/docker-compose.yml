@@ -2,14 +2,15 @@
 #   docker compose -f Test/e2e/docker-compose.yml up -d     http://127.0.0.1:18431 (admin/admin)
 #   docker compose -f Test/e2e/docker-compose.yml down -v   when done
 # QM_PLUGINS is a folder with released copies of Harbor, McpServer, Agents, Foreman and ModMenu.
-name: kb-e2e-quartermaster
+# QM_STACK and QM_PORT give a second one its own name and port, so the checks can run side by side.
+name: ${QM_STACK:-kb-e2e-quartermaster}
 
 services:
   board:
     image: kanboard/kanboard:v1.2.58@sha256:51a912ecd3b6df0cca2cfb521edb2cb92462c59fff427a4938465178b1f54d19
-    container_name: kb-e2e-quartermaster
+    container_name: ${QM_STACK:-kb-e2e-quartermaster}
     entrypoint: ["/bin/bash", "/usr/local/bin/entrypoint-dev.sh"]
-    ports: ["127.0.0.1:18431:80"]
+    ports: ["127.0.0.1:${QM_PORT:-18431}:80"]
     tmpfs: ["/var/www/app/plugins:mode=0777"]
     volumes:
       - ../../../testing/entrypoint-dev.sh:/usr/local/bin/entrypoint-dev.sh:ro

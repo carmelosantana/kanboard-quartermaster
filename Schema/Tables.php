@@ -37,11 +37,11 @@ function create_tables(PDO $pdo, array $t): void
     $table('qm_reports', "device_id INTEGER NOT NULL, package_id INTEGER NOT NULL, project_id INTEGER NOT NULL DEFAULT 0, state VARCHAR(12) NOT NULL, tree CHAR(64) NOT NULL DEFAULT '', note VARCHAR(500) NOT NULL DEFAULT '', places $text NOT NULL, at $big NOT NULL,
         PRIMARY KEY (device_id, package_id, project_id), FOREIGN KEY (device_id) REFERENCES qm_devices(id) ON DELETE CASCADE, $package");
     $table('qm_proposals', "id $id, package_id INTEGER NOT NULL, base INTEGER NOT NULL, commit_id VARCHAR(64) NOT NULL DEFAULT '', tree CHAR(64) NOT NULL, title VARCHAR(190) NOT NULL, note $text NOT NULL, author INTEGER NOT NULL, by_agent INTEGER NOT NULL DEFAULT 0,
-        device VARCHAR(80) NOT NULL DEFAULT '', state VARCHAR(8) NOT NULL, created_at $big NOT NULL, closed_at $big NOT NULL DEFAULT 0, closed_by INTEGER NOT NULL DEFAULT 0, $package");
+        device VARCHAR(80) NOT NULL DEFAULT '', state VARCHAR(8) NOT NULL, size INTEGER NOT NULL DEFAULT 0, created_at $big NOT NULL, closed_at $big NOT NULL DEFAULT 0, closed_by INTEGER NOT NULL DEFAULT 0, $package");
     $table('qm_events', "id $id, package_id INTEGER NOT NULL, name VARCHAR(64) NOT NULL, project_id INTEGER NOT NULL DEFAULT 0, actor INTEGER NOT NULL, by_agent INTEGER NOT NULL DEFAULT 0, what VARCHAR(24) NOT NULL, number INTEGER NOT NULL DEFAULT 0, detail VARCHAR(500) NOT NULL DEFAULT '', at $big NOT NULL");
 
     foreach (['qm_versions_tree' => 'qm_versions (tree)', 'qm_assignments_target' => 'qm_assignments (scope, target)', 'qm_devices_user' => 'qm_devices (user_id)', 'qm_devices_code' => 'qm_devices (code)',
-        'qm_proposals_state' => 'qm_proposals (package_id, state)', 'qm_proposals_tree' => 'qm_proposals (tree)', 'qm_events_package' => 'qm_events (package_id, id)', 'qm_packages_project' => 'qm_packages (project_id)'] as $name => $on) {
+        'qm_proposals_state' => 'qm_proposals (package_id, state)', 'qm_proposals_tree' => 'qm_proposals (tree)', 'qm_proposals_author' => 'qm_proposals (author, state)', 'qm_events_package' => 'qm_events (package_id, id)', 'qm_packages_project' => 'qm_packages (project_id)'] as $name => $on) {
         $pdo->exec("CREATE INDEX $name ON $on");
     }
     $pdo->exec("INSERT INTO qm_state (name, value) VALUES ('store', '')");

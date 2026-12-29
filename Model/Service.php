@@ -15,8 +15,9 @@ use JsonRPC\Exception\AccessDeniedException;
 final class Service
 {
     private const PAGE = 50;
-    /** Files longer than this are not compared line by line. */
+    /** Files longer than this are not compared line by line, and all comparisons in one answer are no longer than that. */
     private const PATCH_MAX = 300_000;
+    private const PATCHES_MAX = 2_000_000;
 
     public function __construct(private readonly Quartermaster $app)
     {
@@ -152,19 +153,20 @@ final class Service
         return ['from' => $from, 'to' => (int) $new['number']] + $this->compare($old['tree'] ?? null, $new['tree']);
     }
 
-    /** @return array{files: list<array>, new_risks: list<array>} */
-    public function compare(?string $old, string $new): array
+    /** @return array{files: list<array>, new_risks: list<array>} without lines only the names of the files are compared */
+    public function compare(?string $old, string $new, bool $lines = true): array
     {
         $store = $this->app->store;
         $a = array_column($old === null ? [] : $store->files($old), null, 0);
         $b = array_column($store->files($new), null, 0);
         $files = [];
+        $patches = new Patch(self::PATCHES_MAX);
         foreach (Tree::difference(array_values($a), array_values($b)) as $kind => $paths) {
             foreach ($paths as $path) {
                 $patch = null;
-                if (max($a[$path][2] ?? 0, $b[$path][2] ?? 0) <= self::PATCH_MAX) {
+                if ($lines && max($a[$path][2] ?? 0, $b[$path][2] ?? 0) <= self::PATCH_MAX) {
                     [$was, $is] = [isset($a[$path]) ? (string) $store->bytes($a[$path][3]) : '', isset($b[$path]) ? (string) $store->bytes($b[$path][3]) : ''];
-                    $patch = Patch::isText($was) && Patch::isText($is) ? Patch::hunks($was, $is) : null;
+                    $patch = Patch::isText($was) && Patch::isText($is) ? $patches->hunks($was, $is) : null;
                 }
                 $files[] = ['path' => $path, 'change' => $kind, 'size' => $b[$path][2] ?? 0, 'executable' => $b[$path][1] ?? false, 'was_executable' => $a[$path][1] ?? false, 'patch' => $patch];
             }
@@ -177,6 +179,7 @@ final class Service
     public function compareContents(array $old, array $new): array
     {
         $files = [];
+        $patches = new Patch(self::PATCHES_MAX);
         foreach (array_unique([...array_map(strval(...), array_keys($old)), ...array_map(strval(...), array_keys($new))]) as $path) {
             $was = $old[$path] ?? null;
             $is = $new[$path] ?? null;
@@ -184,7 +187,7 @@ final class Service
                 continue;
             }
             $short = strlen($was[0] ?? '') <= self::PATCH_MAX && strlen($is[0] ?? '') <= self::PATCH_MAX && Patch::isText($was[0] ?? '') && Patch::isText($is[0] ?? '');
-            $files[] = ['path' => $path, 'change' => $was === null ? 'added' : ($is === null ? 'gone' : 'changed'), 'size' => strlen($is[0] ?? ''), 'executable' => $is[1] ?? false, 'was_executable' => $was[1] ?? false, 'patch' => $short ? Patch::hunks($was[0] ?? '', $is[0] ?? '') : null];
+            $files[] = ['path' => $path, 'change' => $was === null ? 'added' : ($is === null ? 'gone' : 'changed'), 'size' => strlen($is[0] ?? ''), 'executable' => $is[1] ?? false, 'was_executable' => $was[1] ?? false, 'patch' => $short ? $patches->hunks($was[0] ?? '', $is[0] ?? '') : null];
         }
         usort($files, static fn (array $x, array $y): int => strcmp($x['path'], $y['path']));
         return $files;
@@ -239,8 +242,9 @@ final class Service
             if ((int) $package['head'] > $released && $this->app->access->manages($user, (int) $package['project_id'])) {
                 $version = $this->app->packages->version((int) $package['id'], (int) $package['head']);
                 if ((int) $version['recalled_at'] === 0) {
-                    $out[] = ['package_id' => (int) $package['id'], 'package' => $package['name'], 'released' => $released] + $this->viewVersion($version)
-                        + ['new_risks' => count(Risks::running($this->compare($released === 0 ? null : $this->app->packages->version((int) $package['id'], $released)['tree'], $version['tree'])['new_risks']))];
+                    $new = Risks::running($this->compare($released === 0 ? null : $this->app->packages->version((int) $package['id'], $released)['tree'], $version['tree'], false)['new_risks']);
+                    $programs = count(Risks::programs($new));
+                    $out[] = ['package_id' => (int) $package['id'], 'package' => $package['name'], 'released' => $released] + $this->viewVersion($version) + ['new_risks' => $programs, 'new_files' => count($new) - $programs];
                 }
             }
         }
@@ -328,7 +332,7 @@ final class Service
     private function store(array $package, int $base, array $contents, string $origin, string $note): array
     {
         $user = $this->app->access->user();
-        $version = $this->app->packages->add((int) $package['id'], $base, $contents, $user, ['origin' => $origin, 'note' => $note]);
+        $version = $this->app->packages->add((int) $package['id'], $base, $contents, $user, ['origin' => $origin, 'note' => $note, 'owner' => 'board']);
         if ($version !== null && $this->app->access->isAgent($user)) {
             $this->byRule($package, $version);
         }
@@ -339,14 +343,22 @@ final class Service
     /** A manager may have decided that words an agent changes need no release by hand. What can run always does. */
     private function byRule(array $package, array $version): void
     {
-        $rule = json_decode($this->app->state('review:'.(int) $package['project_id']), true);
-        $released = $this->app->packages->released((int) $package['id']);
-        if (($rule['agents'] ?? true) !== false || $released === null || (int) $released['number'] !== (int) $version['base']) {
-            return;
-        }
-        if (Risks::running($this->compare($released['tree'], $version['tree'])['new_risks']) === []) {
-            $this->app->packages->release((int) $package['id'], (int) $version['number'], (int) $rule['by'], true);
-        }
+        $this->app->db->write(function () use ($package, $version): void {
+            $this->app->db->hold('qm_packages', 'id = ?', [(int) $package['id']]);
+            $by = $this->ruleBy((int) $package['project_id']);
+            $released = $this->app->packages->released((int) $package['id']);
+            if ($by > 0 && $released !== null && (int) $released['number'] === (int) $version['base'] && Risks::running($this->compare($released['tree'], $version['tree'], false)['new_risks']) === []) {
+                $this->app->packages->release((int) $package['id'], (int) $version['number'], $by, true);
+            }
+        });
+    }
+
+    /** The manager by whose rule the words of agents go out in a project (0 for the site), or 0 when they wait. The rule ends when its manager is no longer one. */
+    public function ruleBy(int $project): int
+    {
+        $rule = json_decode($this->app->state('review:'.$project), true);
+        $by = ($rule['agents'] ?? true) === false ? (int) $rule['by'] : 0;
+        return $by > 0 && $this->app->access->active($by) && !$this->app->access->isAgent($by) && $this->app->access->leads($by, $project) ? $by : 0;
     }
 
     /** What a save answers. $version is null when nothing changed. */
@@ -406,7 +418,7 @@ final class Service
         if ($on !== null) {
             $this->app->remember('review:'.$project, Store::json(['agents' => Input::yes($on, 'on'), 'by' => $user]));
         }
-        return ['project_id' => $project, 'on' => (json_decode($this->app->state('review:'.$project), true)['agents'] ?? true) !== false];
+        return ['project_id' => $project, 'on' => $this->ruleBy($project) === 0];
     }
 
     /** Deletes a package with every version. Devices remove it on their next sync. */

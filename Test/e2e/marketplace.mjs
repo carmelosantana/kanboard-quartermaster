@@ -4,7 +4,7 @@ import {existsSync, readFileSync, readdirSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {readTree} from '../../client/lib/files.mjs';
 import {plainHash} from '../../client/lib/check.mjs';
-import {ALL, Computer, check, finish, git, people, qm, run} from './kit.mjs';
+import {STACK, ALL, Computer, check, finish, git, people, qm, run} from './kit.mjs';
 
 const source = process.env.MARKETPLACE;
 if (!source || !existsSync(join(source, '.claude-plugin/marketplace.json'))) throw new Error('Set MARKETPLACE to a copy of the marketplace.');
@@ -31,7 +31,7 @@ const byBrowser = process.env.ACCEPT ?? 'container';
 for (const w of waiting) {
   // What can run is accepted only on Kanboard's own page. The page has its own check; here its method is called in the container.
   if (w.accept_here) await qm('ben', 'decide*Version', {package_id: w.package_id, version: w.version, tree: w.tree, accept: true});
-  else if (byBrowser === 'container') { const r = await run('docker', ['exec', 'kb-e2e-quartermaster', 'php', '/var/www/app/plugins/Quartermaster/Test/e2e/accept.php', String(ids.ben), String(w.package_id), String(w.version), w.tree]); if (r.code) throw new Error(r.out + r.err); }
+  else if (byBrowser === 'container') { const r = await run('docker', ['exec', STACK, 'php', '/var/www/app/plugins/Quartermaster/Test/e2e/accept.php', String(ids.ben), String(w.package_id), String(w.version), w.tree]); if (r.code) throw new Error(r.out + r.err); }
 }
 check('what can run is not accepted over the API', waiting.filter(w => !w.accept_here).length > 0, waiting.filter(w => !w.accept_here).map(w => `${w.name}: ${[...new Set(w.new_risks.map(r => r.kind))].join(', ')}`).join('\n'));
 

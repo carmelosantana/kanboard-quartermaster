@@ -151,6 +151,10 @@ final class DevicesTest extends QuartermasterTestCase
         $this->assertSame(400, $this->ask('report', $token, ['number' => 1, 'packages' => [['package_id' => $id, 'state' => 'splendid', 'tree' => '']]])[0]);
         $this->assertSame(400, $this->ask('report', $token, ['number' => 1, 'packages' => 'x'])[0]);
         $this->assertSame(200, $this->ask('report', $token, ['number' => 1, 'packages' => [['package_id' => 999999, 'state' => 'edited', 'tree' => '']]])[0], 'a package that is gone meanwhile is skipped');
+        $long = array_fill(0, 200, array_fill_keys(['agent', 'folder', 'state', 'hash', 'converter', 'note', 'next'], str_repeat('x', 300)));
+        $rows = array_map(static fn (int $project): array => ['package_id' => $id, 'project_id' => $project, 'state' => 'current', 'tree' => '', 'places' => $long], range(1, 4));
+        [$status, $answer] = $this->ask('report', $token, ['number' => 1, 'packages' => $rows]);
+        $this->assertSame([400, true], [$status, str_contains($answer['error'], '1 MB')]);
     }
 
     public function testAReportCannotNameWhatItsPersonNeverHad(): void

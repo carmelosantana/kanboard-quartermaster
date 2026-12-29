@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {gzipSync} from 'node:zlib';
 import {spawn} from 'node:child_process';
-import {Computer, URL_BOARD, check, client, finish, inside, pages, people, qm, refused, rpc, run, sql} from './kit.mjs';
+import {STACK, Computer, URL_BOARD, check, client, finish, inside, pages, people, qm, refused, rpc, run, sql} from './kit.mjs';
 
 const ids = await people();
 const skill = (name, text) => `---\nname: ${name}\ndescription: How to ${name} an apple tree.\n---\n\n# ${name}\n\n${text}\n`;
@@ -198,7 +198,7 @@ async function theRest() {
   const block = (name, type, body = '', link = '') => { const h = Buffer.alloc(512); h.write(name, 0, 100); h.write('0000644\0' + '0000000\0' + '0000000\0' + Buffer.byteLength(body).toString(8).padStart(11, '0') + '\0' + '00000000000\0' + '        ' + type, 100); h.write(link, 157, 100); h.write('ustar\x0000', 257); h.write([...h].reduce((a, b) => a + b, 0).toString(8).padStart(6, '0') + '\0 ', 148); const b = Buffer.from(body); return Buffer.concat([h, b, Buffer.alloc((512 - b.length % 512) % 512)]); };
   const tar = (commit, files, ...more) => gzipSync(Buffer.concat([block('pax_global_header', 'g', `52 comment=${commit}\n`), block(`skills-${commit}/`, '5'), ...Object.entries(files).map(([p, t]) => block(`skills-${commit}/${p}`, '0', t)), ...more, Buffer.alloc(1024)]));
   const hub = mkdtempSync(join(tmpdir(), 'qm-hub-')), put = (path, data) => { const to = join(hub, path); mkdirSync(join(to, '..'), {recursive: true}); writeFileSync(to, data); };
-  const newest = async commit => { put('api.github.com/repos/o/skills/git/ref/heads/main.json', JSON.stringify({object: {type: 'commit', sha: commit}})); const r = await run('docker', ['cp', hub + '/.', 'kb-e2e-quartermaster:/fixture']); if (r.code) throw new Error(r.err); await inside('chmod', '-R', 'a+rX', '/fixture'); };
+  const newest = async commit => { put('api.github.com/repos/o/skills/git/ref/heads/main.json', JSON.stringify({object: {type: 'commit', sha: commit}})); const r = await run('docker', ['cp', hub + '/.', `${STACK}:/fixture`]); if (r.code) throw new Error(r.err); await inside('chmod', '-R', 'a+rX', '/fixture'); };
   put('api.github.com/repos/o/skills.json', JSON.stringify({id: 7, private: false, full_name: 'o/skills', default_branch: 'main', license: {spdx_id: 'MIT'}}));
   const tree = text => ({'.claude-plugin/marketplace.json': '{"name":"o","owner":{"name":"o"},"plugins":[{"name":"hedge","source":"./plugins/hedge"}]}', 'plugins/hedge/.claude-plugin/plugin.json': '{"name":"hedge"}', 'plugins/hedge/skills/trim/SKILL.md': skill('trim', text)});
   for (const [c, more] of [[c1, []], [c3, [block(`skills-${c3}/plugins/hedge/skills/trim/out.md`, '2', '', '/etc/passwd')]], [c4, [block(`skills-${c4}/../../../escaped.md`, '0', 'out')]]]) put(`codeload.github.com/o/skills/tar.gz/${c}`, tar(c, tree('First.'), ...more));
@@ -227,10 +227,10 @@ async function theRest() {
 /** 14. */
 async function away() {
   const before = disk(ada), r0 = await ada.json('status');
-  await run('docker', ['stop', '-t', '3', 'kb-e2e-quartermaster']);
+  await run('docker', ['stop', '-t', '3', STACK]);
   const r = await ada.qm('sync'), j = await ada.json('sync');
   const same = disk(ada) === before;
-  await run('docker', ['start', 'kb-e2e-quartermaster']);
+  await run('docker', ['start', STACK]);
   let up = null; for (let i = 0; i < 60 && up === null; i++) { await wait(500); const x = await ada.json('sync'); if (!x.away) up = x; }
   check('14 Kanboard is down: what is installed stays, the client says so and does no damage', r.code === 3 && j.code === 3 && same && j.packages.length === r0.packages.length && up?.changed.length === 0, `exit ${r.code}: ${(r.out + r.err).trim().split('\n').filter(x => /answer/.test(x)).join(' ')}\nthe files of the agents before and after: ${same ? 'the same' : 'DIFFERENT'} (${before}); with Kanboard back: ${up?.changed.length} changes, exit ${up?.code}`);
 }

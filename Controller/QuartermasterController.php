@@ -114,8 +114,7 @@ final class QuartermasterController extends BaseController
         $this->show(function (): void {
             $qm = $this->qm();
             $user = $qm->access->user();
-            $proposals = array_filter($qm->proposals->proposals()['proposals'], fn (array $p): bool => $qm->access->manages($user, (int) $qm->packages->find($p['package_id'])['project_id']));
-            $this->page('waiting', t('Waiting for me'), ['packages' => $qm->people->waitingFor($user), 'releases' => $qm->service->toRelease()['versions'], 'proposals' => array_values($proposals), 'agent' => $qm->access->isAgent($user)], 'waiting');
+            $this->page('waiting', t('Waiting for me'), ['packages' => $qm->people->waitingFor($user), 'releases' => $qm->service->toRelease()['versions'], 'proposals' => $qm->proposals->toAnswer()['proposals'], 'agent' => $qm->access->isAgent($user)], 'waiting');
         });
     }
 
@@ -157,7 +156,7 @@ final class QuartermasterController extends BaseController
             $more = array_filter($qm->service->packages()['packages'], static fn (array $p): bool => !in_array($p['id'], $ids, true) && in_array($p['project_id'], [0, (int) $project['id']], true));
             $this->response->html($this->helper->layout->project('Quartermaster:project', $given + [
                 'title' => t('Skills'), 'page' => 'project', 'project' => $project, 'more' => array_values($more),
-                'releases' => $only($qm->service->toRelease()['versions']), 'proposals' => $only($qm->proposals->proposals()['proposals']),
+                'releases' => $only($qm->service->toRelease()['versions']), 'proposals' => $qm->proposals->among($ids)['proposals'],
                 'may_add' => $qm->access->mayAdd($qm->access->user(), (int) $project['id']), 'agent' => $qm->access->isAgent($qm->access->user()),
             ]));
         });
