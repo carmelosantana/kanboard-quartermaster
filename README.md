@@ -94,6 +94,8 @@ Everything else a person may do, they may also do over the API and MCP with thei
 Quartermaster knows from the Agents plugin which accounts are agents. Without that plugin an agent's account counts as a
 person, so install it, or give agents accounts that manage nothing.
 
+The name of a package exists once on a Kanboard. Whoever tries one that is taken learns that, and nothing else about it.
+
 A yes is for the exact files of a version. When a later version has the very same files, as after bringing an old one back,
 the answer someone gave still counts, a no as well as a yes.
 

@@ -151,6 +151,28 @@ final class TreeTest extends TestCase
         $this->assertSame(['setting'], self::kinds(['a.md' => $text."\0"]), 'a file that is not text is an access as a whole');
     }
 
+    public function testEveryCommandInATextCounts(): void
+    {
+        $text = static fn (string $second): array => ['a.md' => "```!one``````!$second``` then !`x`!`$second`"];
+        $this->assertStringContainsString('!two', self::risks($text('two'))[0]['what']);
+        $this->assertNotSame([], Risks::fresh(self::risks($text('three')), self::risks($text('two'))));
+    }
+
+    /** Anyone may suggest a text, so a text made to be slow must not hold up the server. */
+    public function testATextMadeToBeSlowIsReadInAMoment(): void
+    {
+        $fill = static fn (string $s, int $size = 1_900_000): string => str_repeat($s, intdiv($size, strlen($s)));
+        $many = array_fill_keys(array_map(static fn (int $i): string => "skills/x/a/b/c/d/file$i.txt", range(1, 900)), 'x');
+        $slow = ['$', '~', '`', '-', "\n", ' ', '!`a`', '~~~!', "```\na\n", 'run a ', '../', 'sh -x '];
+        $from = hrtime(true);
+        foreach ($slow as $s) {
+            self::risks(['a.md' => $fill($s)]);
+        }
+        self::risks(['commands/a.toml' => $fill('!{'), 'a.md' => $fill('run tools/a, then `x`. ')] + $many);
+        self::risks(['hooks/hooks.json' => '["'.str_repeat('a/', 200_000).str_repeat('../', 200_000).'"]'] + $many);
+        $this->assertLessThan(20, (hrtime(true) - $from) / 1e9);
+    }
+
     public function testACommandInACommandFileOfAntigravityIsFound(): void
     {
         $this->assertContains('command', self::kinds(['commands/x.toml' => "description = \"d\"\nprompt = \"\"\"\nLook at !{git diff}\n\"\"\"\n"]));

@@ -44,7 +44,7 @@ final class Risks
     /** Code blocks in these languages are data or prose. */
     private const CALM_CODE = ['json', 'jsonc', 'json5', 'yaml', 'yml', 'toml', 'md', 'markdown', 'text', 'txt', 'html', 'css', 'diff', 'csv', 'tsv', 'xml', 'ini', 'mermaid', 'svg', 'tree', 'log', 'output'];
     private const COMMANDS = '(?:sudo|curl|wget|npm|npx|pnpm|yarn|bunx?|pip3?|pipx|uvx?|cargo|go|gem|brew|apt|apt-get|dnf|git|gh|ssh|scp|rsync|rm|mv|cp|chmod|chown|ln|dd|kill|pkill|docker|podman|kubectl|systemctl|launchctl|crontab|node|deno|python3?|perl|ruby|php|bash|sh|zsh|eval|source|export|osascript|powershell|pwsh|nc|openssl|base64|mkfs|make|claude|codex|agy|grok|muse|opencode|pi)';
-    private const SECRET = '~(?<![\w/.])(?:[\w./\~$-]*/)?(?:\.env(?:\.[\w-]+)?|\.netrc|\.npmrc|\.pypirc|\.git-credentials|\.ssh(?:/[\w.*-]+)?|\.aws(?:/[\w.*-]+)?|\.gnupg(?:/[\w.*-]+)?|\.kube(?:/[\w.*-]+)?|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.\w+)?|(?:auth|credentials?|secrets?|tokens?|cookies)\.(?:json|ya?ml|toml|txt|sqlite|db)|[\w-]+\.(?:pem|p12|pfx|kdbx|keychain(?:-db)?))(?![\w])~i';
+    private const SECRET = '~(?<![\w/.])(?:[\w./\~$-]{0,200}/)?(?:\.env(?:\.[\w-]+)?|\.netrc|\.npmrc|\.pypirc|\.git-credentials|\.ssh(?:/[\w.*-]+)?|\.aws(?:/[\w.*-]+)?|\.gnupg(?:/[\w.*-]+)?|\.kube(?:/[\w.*-]+)?|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.\w+)?|(?:auth|credentials?|secrets?|tokens?|cookies)\.(?:json|ya?ml|toml|txt|sqlite|db)|[\w-]{1,100}\.(?:pem|p12|pfx|kdbx|keychain(?:-db)?))(?![\w])~i';
     private const FOLDER = '~(?<![\w./:>\-}])(?:\~/|\$\{?HOME\}?/|(?:\.\./)+|/(?:home|Users|etc|var|usr|opt|root|tmp|private|Library|Applications|mnt|srv|dev|proc|sys|boot|bin|sbin)/)[\w.@/+*-]*~';
 
     /**
@@ -114,11 +114,16 @@ final class Risks
         return array_values(array_filter($risks, static fn (array $risk): bool => in_array($risk['kind'], self::RUNNING, true)));
     }
 
-    /** Files that a hook, a server, a setting or a manifest names, or that the text tells an agent to run. @return array<string, true> */
+    /**
+     * Files that a hook, a server, a setting or a manifest names, or that the text tells an agent to run. Each text is read
+     * once, whatever the number of files. A file counts when its path, the end of it or only its name is there, because a
+     * command can change the folder first.
+     *
+     * @return array<string, true>
+     */
     private static function named(array $contents): array
     {
-        $text = '';
-        $prose = '';
+        $starts = $says = '';
         foreach ($contents as $path => [$bytes]) {
             $path = (string) $path;
             if (preg_match(self::HOOKS, $path) || preg_match(self::SERVERS, $path) || preg_match(self::SETTINGS, $path) || preg_match(self::MANIFESTS, $path)) {
@@ -128,43 +133,62 @@ final class Risks
                     preg_match(self::MANIFESTS, $path) && $data = array_diff_key($data, array_flip(self::CALM));
                     array_walk_recursive($data, static function (mixed $value) use (&$strings): void { is_string($value) && $strings[] = $value; });
                 }
-                $text .= "\n".self::tidyPaths(is_array($data) ? implode("\n", $strings) : str_replace('\\/', '/', $bytes));
+                $starts .= "\n".self::tidyPaths(is_array($data) ? implode("\n", $strings) : str_replace('\\/', '/', $bytes));
             }
-            $prose .= preg_match('/\.(?:md|mdc|markdown|txt)$/i', $path) ? $bytes."\n" : '';
+            $says .= preg_match('/\.(?:md|mdc|markdown|txt)$/i', $path) ? $bytes."\n" : '';
         }
+        $word = '["\'`]?([^\s"\'`;|&<>()]+)';
+        // What a shell or an interpreter starts is a program, also a text: "bash notes.md".
+        $shell = self::ends([...self::all('~[^\s"\'`=:;|&<>(),]+~', $starts), ...self::all('~(?:(?<![\w.])\.|\b(?:source|bash|sh|zsh|python3?|node|deno|ruby|perl|php))\s+(?:-\w+\s+)*'.$word.'~i', $says, 1)]);
+        // Of anything else than a text it is enough that the words say "run", or that a line of code begins with it.
+        $run = $shell + self::ends([...self::all('~\b(?:run|runs|running|execute|start|launch|invoke|call)\s+(?:(?:the|a)\s+)?(?:(?:script|file|program)\s+)?'.$word.'~i', $says, 1), ...self::all('~^[ \t]*(?:\$[ \t]+)?((?:\./|\$)[^\s"\'`;|&<>()]+)~m', $says, 1)]);
+        $folders = self::ends(self::all('~[^\s"\'`=:;|&<>(),]*/[^\s"\'`=:;|&<>(),]*~', $starts));
         $named = [];
         foreach ($contents as $path => $_) {
             $path = (string) $path;
             $words = preg_match('/\.(?:md|mdc|markdown)$/i', $path) === 1;
-            // "run tools/build", "`bash notes.txt`", or a path at the start of a line of code: whatever the ending says, it runs.
-            $short = (string) preg_replace('~^skills/[^/]+/~', '', $path);
-            // Of a text only a shell or an interpreter makes a program: "run through list.md" means reading it.
-            $verb = $words ? '(?:(?<![\w.])\.|\b(?:source|bash|sh|zsh|python3?|node|deno|ruby|perl|php))\s+'
-                : '\b(?:run|runs|running|execute|start|launch|invoke|call|source|bash|sh|zsh|python3?|node|deno|ruby|perl|php)\s+(?:(?:the|a)\s+)?(?:(?:script|file|program)\s+)?';
-            if (preg_match('~(?:'.$verb.'["\'`]?|^\s*(?:\$\s+)?(?=\./|\$))(?:\$\{CLAUDE_(?:PLUGIN_ROOT|SKILL_DIR)\}/|\./)?(?:'.preg_quote($path, '~').'|'.preg_quote($short, '~').')(?![\w/-]|\.\w)~mi', $prose) !== 0) {
-                $named[$path] = true;
-                continue;
+            $name = strtolower(basename($path));
+            // A name with a space or a quote in it is not found as one word.
+            $odd = preg_match('~[\s"\'`=:;|&<>(),$]~', $path) === 1 && (str_contains(strtolower($starts), $name) || (!$words && str_contains(strtolower($says), $name)));
+            // Texts in a folder that is named stay words.
+            for ($up = $words ? '.' : dirname($path), $in = false; $up !== '.' && !$in; $up = dirname($up)) {
+                $in = isset($folders[strtolower($up)]);
             }
-            // The file itself, or a folder it is in. Texts in a folder that is named stay words.
-            $places = [preg_quote($path, '~')];
-            for ($up = $words ? '.' : dirname($path); $text !== '' && $up !== '.'; $up = dirname($up)) {
-                $places[] = '(?<=/)'.preg_quote($up, '~').'/?';
-                $places[] = preg_quote($up, '~').'/';
-            }
-            if ($text !== '' && preg_match('~(?<![\w.-])(?:'.implode('|', $places).')(?![\w./-])~m', $text) !== 0) {
+            if ($odd || $in || isset(($words ? $shell : $run)[$name])) {
                 $named[$path] = true;
             }
         }
         return $named;
     }
 
+    /** Every end of these paths that begins behind a slash: a/b/c, b/c and c. @return array<string, true> */
+    private static function ends(array $paths): array
+    {
+        $ends = [];
+        foreach (array_unique($paths) as $path) {
+            $path = rtrim(strtolower($path), '/.');
+            for ($at = 0, $n = 0; $n < 20 && $path !== ''; $n++) {
+                $ends[substr($path, $at)] = true;
+                $next = strpos($path, '/', $at);
+                if ($next === false) {
+                    break;
+                }
+                $at = $next + 1;
+            }
+        }
+        return $ends;
+    }
+
     /** One spelling for a path: without "./", "//" and "x/../". */
     private static function tidyPaths(string $text): string
     {
-        do {
+        for ($before = null, $n = 0; $text !== $before; $n++) {
             $before = $text;
             $text = preg_replace(['~(?<=/)(?:\./|/+)~', '~(?<![^/\s"\'=])(?!\.\.?/)[^/\s"\'=]+/\.\./~'], '', $text) ?? throw new RuntimeException('A path could not be read.');
-        } while ($text !== $before);
+            if ($n > 50) {
+                throw new RuntimeException('A path goes up and down too often.');
+            }
+        }
         return $text;
     }
 
@@ -220,22 +244,29 @@ final class Risks
     {
         $found = [];
         $anywhere = preg_match('~(?:^|/)commands/~i', $path) === 1;
-        foreach (self::all('/(?:`{3,}|\~{3,})[ \t]*!|'.($anywhere ? '' : '(?<!\w)').'!`+'.(str_ends_with(strtolower($path), '.toml') ? '|!\{' : '').'/', $bytes, PREG_OFFSET_CAPTURE)[0] as [$mark, $at]) {
-            $close = match (true) {
-                $mark[0] !== '!' => str_repeat($mark[0], 3),
-                $mark === '!{' => "\n",
-                default => '`',
-            };
+        $marks = '/(?:(?:\G|(?<!`))`{3,}+|(?:\G|(?<!\~))\~{3,}+)[ \t]*+!|'.($anywhere ? '' : '(?<!\w)').'!`+'.(str_ends_with(strtolower($path), '.toml') ? '|!\{' : '').'/';
+        for ($from = 0; ($hit = preg_match($marks, $bytes, $m, PREG_OFFSET_CAPTURE, $from)) === 1; $from = $end) {
+            [$mark, $at] = $m[0];
+            $close = $mark[0] !== '!' ? str_repeat($mark[0], 3) : ($mark === '!{' ? "\n" : '`');
             $end = strpos($bytes, $close, $at + strlen($mark));
-            $found[] = $end === false ? substr($bytes, $at) : substr($bytes, $at, $end + strlen($close) - $at);
+            $end = $end === false ? strlen($bytes) : $end + strlen($close);
+            $found[] = substr($bytes, $at, $end - $at);
+        }
+        if ($hit === false) {
+            throw new RuntimeException('The search gave up: '.preg_last_error_msg());
         }
         return $found;
     }
 
-    /** Every match. A search that gives up is not the same as one that finds nothing. */
-    private static function all(string $pattern, string $text, int $flags = 0): array
+    /** Every different match, one at a time to spare the memory. A search that gives up is not the same as one that finds nothing. @return list<string> */
+    private static function all(string $pattern, string $text, int $group = 0): array
     {
-        return preg_match_all($pattern, $text, $m, $flags) === false ? throw new RuntimeException('The search gave up: '.preg_last_error_msg()) : $m;
+        $found = [];
+        $done = preg_replace_callback($pattern, static function (array $m) use (&$found, $group): string {
+            $found[$m[$group]] = true;
+            return '';
+        }, $text);
+        return $done === null ? throw new RuntimeException('The search gave up: '.preg_last_error_msg()) : array_map(strval(...), array_keys($found));
     }
 
     private static function replaced(string $pattern, string $by, string $text): string
@@ -293,7 +324,7 @@ final class Risks
     private static function words(string $body, callable $add): void
     {
         $tidy = static fn (string $line): string => trim(self::replaced('/\s+/', ' ', $line));
-        $prose = preg_replace_callback('/^([ \t]*)(```+|~~~+)([^\n]*)\n(.*?)(?:^[ \t]*\2[ \t]*$|\z)/ms', static function (array $m) use ($add, $tidy): string {
+        $prose = preg_replace_callback('/^([ \t]*+)(```++|~~~++)([^\n]*+)\n(.*?)(?:^[ \t]*\2[ \t]*$|\z)/ms', static function (array $m) use ($add, $tidy): string {
             $language = strtolower((string) preg_split('/[\s{,]/', trim($m[3], " \t!{."))[0]);
             if (!in_array($language, self::CALM_CODE, true) && !str_starts_with($m[3], '!')) {
                 foreach (explode("\n", $m[4]) as $line) {
@@ -303,21 +334,21 @@ final class Risks
             }
             return "\n".$m[4]."\n";
         }, $body) ?? throw new RuntimeException('The search gave up: '.preg_last_error_msg());
-        foreach (self::all('/(?<!!)`([^`\n]+)`/', $prose)[1] as $code) {
+        foreach (self::all('/(?<!!)`([^`\n]+)`/', $prose, 1) as $code) {
             if (preg_match('/^(?:[A-Z_]+=\S* )*'.self::COMMANDS.'(?:\.exe)? \S/', $tidy($code)) !== 0) {
                 $add('shell', $tidy($code), $tidy($code));
             }
         }
-        foreach (self::all('~\b(?:https?|wss?|ftp|ssh|git)://[^\s<>"\'`)\]}|\\\\]+~i', $prose)[0] as $address) {
+        foreach (self::all('~\b(?:https?|wss?|ftp|ssh|git)://[^\s<>"\'`)\]}|\\\\]+~i', $prose) as $address) {
             $address = rtrim($address, '.,;:!?*_');
             $add('address', $address, $address);
         }
         $prose = self::replaced('~\b[a-z]+://\S+~i', ' ', $prose);
-        $secrets = self::all(self::SECRET, $prose)[0];
+        $secrets = self::all(self::SECRET, $prose);
         foreach ($secrets as $secret) {
             $add('secret', $secret, $secret);
         }
-        foreach (array_diff(self::all(self::FOLDER, $prose)[0], $secrets) as $folder) {
+        foreach (array_diff(self::all(self::FOLDER, $prose), $secrets) as $folder) {
             $folder = rtrim($folder, '.,;:');
             $add('folder', $folder, $folder);
         }
