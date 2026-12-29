@@ -34,6 +34,13 @@ final class ApiTest extends QuartermasterTestCase
         $this->assertArrayHasKey('error', $this->call('getQuartermasterPackage', ['package_id' => 99]));
     }
 
+    /** Beige Code asks this way whether Quartermaster is here, where no ModMenu announces it. */
+    public function testWhatWaitsRefusesAParameterItDoesNotKnow(): void
+    {
+        $this->assertSame(['packages' => []], $this->call('getQuartermasterWaiting')['result']);
+        $this->assertSame(-32602, $this->call('getQuartermasterWaiting', ['beige' => true])['error']['code']);
+    }
+
     public function testEveryNameOfTheApiSaysWhatItIsAbout(): void
     {
         foreach (array_keys(Tools::procedures($this->qm)) as $name) {
