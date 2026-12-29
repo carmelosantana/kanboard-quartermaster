@@ -3,7 +3,7 @@
 import {existsSync, lstatSync, readlinkSync} from 'node:fs';
 import {basename, join} from 'node:path';
 import {plainHash} from './check.mjs';
-import {listOf, peekJson, readTree, remove, writeTree} from './files.mjs';
+import {keepCopy, peekJson, readTree, remove} from './files.mjs';
 import {OLD_MARKET} from './old.mjs';
 import {detect, TITLES} from './agents.mjs';
 
@@ -46,9 +46,7 @@ export async function clear(env, config, rows, kept, say) {
     const a = agents.find(x => x.agent === row.agent && env.short(x.home) === row.home), short = env.short(row.what);
     if (row.kind !== 'plugin') {
       if (row.link) { remove(row.what); say(`Link removed: ${short}`); } else {
-        const tree = readTree(row.what), to = join(kept, `takeover-${new Date().toISOString().slice(0, 10)}`, row.agent, basename(row.what));
-        if (tree && !existsSync(to)) writeTree(to, tree);
-        if (tree && listOf(readTree(to) ?? new Map()).length !== listOf(tree).length) throw new Error(`The copy of ${short} could not be kept, so it was not touched.`);
+        const to = keepCopy(row.what, join(kept, `takeover-${new Date().toISOString().slice(0, 10)}`, row.agent), basename(row.what));
         if (row.agent === 'antigravity' && a?.tool) await env.run(a.tool, ['plugin', 'uninstall', row.package]);
         remove(row.what);
         say(`Taken over: ${short} (a copy is in ${env.short(to)})`);

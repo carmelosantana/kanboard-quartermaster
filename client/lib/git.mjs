@@ -6,6 +6,7 @@ import {existsSync, mkdtempSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {basename, join} from 'node:path';
 import {listOf, remove, treeHash} from './files.mjs';
+import {isCommit, plain} from './trust.mjs';
 
 function git(env, folder, args, {input, extra = {}, raw = false} = {}) {
   const vars = {HOME: env.home, LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', ...extra};
@@ -84,7 +85,8 @@ export async function packagesAt(env, root, commit) {
 }
 
 const older = (env, root, commit, than) => git(env, root, ['merge-base', '--is-ancestor', commit, than]).then(() => true, () => false);
-const knows = (env, root, commit) => git(env, root, ['cat-file', '-e', `${commit}^{commit}`]).then(() => true, () => false);
+/** A commit that a board names goes to git only when it is one. */
+const knows = async (env, root, commit) => isCommit(commit) && git(env, root, ['cat-file', '-e', `${commit}^{commit}`]).then(() => true, () => false);
 
 /**
  * Sends the packages of the newest commit to the board. Nothing is released by this.
@@ -105,13 +107,13 @@ export async function push(env, board, folder, {only = [], project = 0, force = 
       let r = await board.ask('push', {body});
       if (r.state === 'needs') {
         if (r.last_commit && r.last_commit !== at.commit && !force) {
-          if (!await knows(env, at.root, r.last_commit)) throw new Error(`The board has commit ${r.last_commit.slice(0, 10)}, which this checkout does not know. Fetch first.`);
+          if (!await knows(env, at.root, r.last_commit)) throw new Error(`The board has commit ${plain(r.last_commit, 10)}, which this checkout does not know. Fetch first.`);
           if (await older(env, at.root, at.commit, r.last_commit)) { Object.assign(row, {state: 'older', note: 'The board already has a newer commit.'}); continue; }
         }
         const need = new Set(r.missing);
         r = await board.ask('push', {body: {...body, contents: Object.fromEntries(listOf(files).filter(f => need.has(f[3])).map(f => [f[3], files.get(f[0]).bytes.toString('base64')]))}});
       }
-      Object.assign(row, {state: r.state, version: r.version, warnings: r.warnings ?? [], package_id: r.package_id});
+      Object.assign(row, {state: plain(r.state, 20), version: Number(r.version) || 0, warnings: (r.warnings ?? []).map(w => plain(w)), package_id: Number(r.package_id) || 0});
     } catch (e) { row.note = e.message; }
     say(`${row.state.padEnd(7)} ${row.name}${row.version ? ' ' + row.version : ''}${row.note ? ': ' + row.note : ''}`);
   }
@@ -139,7 +141,7 @@ export async function treeAt(env, config, name, source, commit) {
  */
 export async function branch(env, folder, {name, commit, path, branch: to, title, changes}) {
   const at = await repository(env, folder);
-  if (!await knows(env, at.root, commit)) throw new Error(`This checkout does not know commit ${commit.slice(0, 10)}. Fetch first.`);
+  if (!await knows(env, at.root, commit)) throw new Error(`This checkout does not know commit ${plain(commit, 10)}. Fetch first.`);
   if (await git(env, at.root, ['rev-parse', '-q', '--verify', `refs/heads/${to}`]).then(() => true, () => false)) throw new Error(`There is a branch "${to}" already.`);
   const before = shape(await filesAt(env, at.root, commit, path), name);
   const temporary = mkdtempSync(join(env.env.TMPDIR || tmpdir(), 'qm-index-')), extra = {GIT_INDEX_FILE: join(temporary, 'index')};

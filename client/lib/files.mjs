@@ -1,7 +1,7 @@
 // Folders of files: reading, hashing, writing. A tree is a Map from path to {bytes, x}. The hash is the board's own:
 // one line "path NUL mode NUL size NUL sha256 LF" for each file, sorted by the bytes of the path.
 import {createHash, randomBytes} from 'node:crypto';
-import {existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, writeFileSync, fchmodSync, openSync, fsyncSync, closeSync, lstatSync} from 'node:fs';
+import {constants, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync, fchmodSync, openSync, fsyncSync, closeSync, lstatSync} from 'node:fs';
 import {dirname, join} from 'node:path';
 
 export const sha = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -107,6 +107,45 @@ export function rename(from, to) {
  */
 export function clearAway(from, to) {
   try { rename(from, to); } catch (e) { if (e.code !== 'EXDEV') throw e; remove(from); }
+}
+
+/**
+ * Keeps what someone wrote before its place is taken: everything in it, also what never counts as an edit, in a folder
+ * of its own. It throws when the copy is not the same, and then nothing may be taken away.
+ * @returns {string} where the copy is
+ */
+export function keepCopy(from, parent, name) {
+  mkdirSync(parent, {recursive: true});
+  for (let i = 1; ; i++) {
+    const to = join(parent, i === 1 ? name : `${name}-${i}`);
+    try { start(from, to); } catch (e) { if (e.code === 'EEXIST') continue; throw e; }
+    if (lstatSync(from).isDirectory()) fill(from, to);
+    if (picture(from) !== picture(to)) throw new Error(`The copy of ${from} could not be kept, so it was not touched.`);
+    if (lstatSync(to).isDirectory()) flushTree(to); else flush(to);
+    flush(parent);
+    return to;
+  }
+}
+/** Makes a file, a link or an empty folder where there is nothing yet. */
+function start(from, to) {
+  const at = lstatSync(from);
+  if (at.isDirectory()) mkdirSync(to);
+  else if (at.isSymbolicLink()) symlinkSync(readlinkSync(from), to);
+  else if (at.isFile()) copyFileSync(from, to, constants.COPYFILE_EXCL);
+  else throw new Error(`${from} is not a file, a folder or a link, so it was not touched.`);
+}
+function fill(from, to) {
+  for (const name of readdirSync(from)) {
+    start(join(from, name), join(to, name));
+    if (lstatSync(join(from, name)).isDirectory()) fill(join(from, name), join(to, name));
+  }
+}
+/** Everything about a file, a link or a folder that a copy must have, as one hash. */
+function picture(path) {
+  const at = lstatSync(path);
+  if (at.isSymbolicLink()) return sha('link ' + readlinkSync(path));
+  if (!at.isDirectory()) return sha(`file ${executable(path)} ${sha(readFileSync(path))}`);
+  return sha('folder ' + JSON.stringify(readdirSync(path).sort().map(name => [name, picture(join(path, name))])));
 }
 
 export const remove = path => rmSync(path, {recursive: true, force: true, maxRetries: 3});

@@ -11,8 +11,9 @@ import {Away, Board, Refused, address} from './board.mjs';
 import {CONVERTER, back, market} from './convert.mjs';
 import {NEXT, TITLES, copyOf, detect, lacking, places} from './agents.mjs';
 import {Env, real} from './env.mjs';
-import {checkPaths, clearAway, differences, flush, flushTree, listHash, listOf, readTree, remove, rename, sha, writeFile, writeTree} from './files.mjs';
+import {clearAway, differences, flush, flushTree, keepCopy, listHash, listOf, readTree, remove, rename, sha, writeFile, writeTree} from './files.mjs';
 import {State} from './state.mjs';
+import {MOST, checkList, plain, takeSet} from './trust.mjs';
 import {branch, push, repository, treeAt} from './git.mjs';
 import {excludes} from './checkouts.mjs';
 import {oldInstaller} from './old.mjs';
@@ -20,6 +21,7 @@ import {clear, obstacles} from './takeover.mjs';
 
 export const VERSION = '0.1.0';
 const STAGE = '.quartermaster-stage';
+const SIZE = 'A file has another size than Kanboard announced. Nothing was installed from it.';
 const keyOf = e => `${e.package_id}:${e.project_id}`;
 
 export class Client {
@@ -39,7 +41,7 @@ export class Client {
     this.#free(url);
     const board = new Board({url});
     const got = await board.ask('enrol', {body: {code, name: String(name).slice(0, 80), client: VERSION, platform: this.platform()}});
-    return this.connect({url, token: got.token, user: got.user, device: name, device_id: got.device_id, by});
+    return this.connect({url, token: got.token, user: plain(got.user, 200), device: name, device_id: got.device_id, by});
   }
 
   /** With a token that Kanboard already gave, as Beige Code does it. */
@@ -164,12 +166,12 @@ export class Client {
     if (clash.length) throw new Error(`Two copies here have different changes in the same file: ${clash.join(', ')}. Make them the same first.`);
     const files = [...changes].filter(([, f]) => f !== null).map(([path, f]) => ({path, content_base64: f.bytes.toString('base64'), executable: f.x}));
     const r = await this.#board().ask('propose', {body: {package_id: record.id, base: record.version, title: title || `Changes to ${name} from ${this.state.config().device}`, note, files, leave_out: [...changes].filter(([, f]) => f === null).map(([p]) => p)}});
-    const out = {kind: r.kind, id: r.id, version: r.version, url: r.url, title: r.title, old: r.on_old_version ? r.newest : 0, files: [...changes.keys()], elsewhere: r.patches.filter(p => p.copied).map(p => ({repo: p.repo, files: p.files}))};
+    const out = {kind: plain(r.kind), id: Number(r.id) || 0, version: Number(r.version) || 0, url: plain(r.url), title: plain(r.title), old: r.on_old_version ? Number(r.newest) || 0 : 0, files: [...changes.keys()], elsewhere: (r.patches ?? []).filter(p => p.copied).map(p => ({repo: plain(p.repo), files: p.files.map(f => plain(f))}))};
     if (into) {
       const e = (this.state.lock().set.entries ?? []).find(x => x.package_id === record.id);
       if (e?.install?.owner !== 'git') throw new Error('The board owns this package, so there is no repository to write a branch in.');
       const path = /, folder (.*?)(?:, branch|$)/.exec(e.install.source)?.[1] ?? '';
-      out.branch = await branch(this.env, this.env.expand(into), {name, commit: r.commit, path, branch: to || `quartermaster/${name}-${r.id}`, title: r.title, changes});
+      out.branch = await branch(this.env, this.env.expand(into), {name, commit: r.commit, path, branch: to || `quartermaster/${name}-${out.id}`, title: out.title, changes});
     }
     return out;
   }
@@ -260,24 +262,25 @@ export class Client {
     if (small.same && last.entries) return;
     const set = await board.ask('set');
     if (set.complete !== true || !Array.isArray(set.entries) || set.entries.length !== set.count || !Number.isInteger(set.number)) throw new Away('Kanboard sent only a part of the list. Nothing was changed.');
+    let taken;
+    try { taken = takeSet(set); } catch (e) { throw new Away(e.message); }
     if (!acceptOlder && last.entries && (set.number < last.number || (set.number === last.number && set.hash !== last.hash)))
       throw new Error(`Kanboard went back in time: it is at list ${set.number}, and this computer already saw ${last.number}. A backup may have been restored. Nothing was changed. If that is right, run: quartermaster sync --accept-older`);
-    lock.set = {number: set.number, hash: set.hash, entries: set.entries, trees: set.trees ?? {}, at: new Date().toISOString(), waiting_url: set.waiting_url ?? '', client: set.client ?? '', every: set.every ?? 900};
+    lock.set = {...taken, at: new Date().toISOString()};
   }
 
   /** Brings every missing content here. A package with a wrong list or a wrong byte fails alone. */
   async #fetch(board, lock, failed) {
-    const need = new Map();
+    const need = new Map(); // hash => the packages that want it, each with the size its list says
     for (const e of lock.set.entries ?? []) {
       if (!e.install) continue;
       const list = lock.set.trees[e.install.tree];
       try {
-        if (!Array.isArray(list) || listHash(list) !== e.install.tree) throw new Error('The list of files does not match the version Kanboard named. Nothing was installed from it.');
-        checkPaths(list.map(f => f[0]));
+        checkList(list, e.install.tree);
         const git = await this.#git(e);
         if (git) throw new Error(git);
       } catch (error) { failed.set(keyOf(e), error.message); continue; }
-      for (const f of list) if (!this.state.has(f[3])) (need.get(f[3]) ?? need.set(f[3], []).get(f[3])).push(keyOf(e));
+      for (const [, , size, hash] of list) if (!this.state.has(hash)) (need.get(hash) ?? need.set(hash, []).get(hash)).push({key: keyOf(e), size});
     }
     const left = [...need.keys()];
     while (left.length) {
@@ -285,7 +288,13 @@ export class Client {
       const got = Object.keys(files ?? {}).filter(h => need.has(h) && left.includes(h));
       if (!got.length) throw new Away('Kanboard did not send the files it named.');
       for (const hash of got) {
-        try { this.state.put(hash, Buffer.from(String(files[hash]), 'base64')); } catch (error) { for (const key of need.get(hash)) failed.set(key, error.message); }
+        const text = String(files[hash]), fits = text.length <= Math.ceil(MOST.file / 3) * 4;
+        try {
+          if (!fits) throw new Error(SIZE);
+          const bytes = Buffer.from(text, 'base64');
+          this.state.put(hash, bytes);
+          for (const {key, size} of need.get(hash)) if (size !== bytes.length) failed.set(key, SIZE);
+        } catch (error) { for (const {key} of need.get(hash)) failed.set(key, error.message); }
         left.splice(left.indexOf(hash), 1);
       }
     }
@@ -316,7 +325,13 @@ export class Client {
   }
 
   #package(e, target) {
-    return {key: keyOf(e), name: e.name, project: e.project_id, projectName: e.project, agents: e.agents, tree: target.tree, version: target.version, files: new Map(target.list.map(([path, x, , hash]) => [path, {bytes: this.state.get(hash), x: Boolean(x)}]))};
+    return {key: keyOf(e), name: e.name, project: e.project_id, projectName: e.project, agents: e.agents, tree: target.tree, version: target.version, files: new Map(target.list.map(([path, x, size, hash]) => [path, {bytes: this.#content(hash, size), x: Boolean(x)}]))};
+  }
+
+  #content(hash, size) {
+    const bytes = this.state.get(hash);
+    if (bytes.length !== size) throw new Error(SIZE);
+    return bytes;
   }
 
   /**
@@ -553,7 +568,7 @@ export class Client {
   /** A copy of what someone wrote, before anything replaces it. */
   #keep(record, edited) {
     const at = join(this.folders.kept, `${record.name}-${new Date().toISOString().replace(/[:.]/g, '-')}`);
-    edited.forEach((e, i) => { const files = readTree(e.dir); if (files) writeTree(join(at, `${i + 1}-${basename(e.dir)}`), files); });
+    edited.forEach((e, i) => { if (exists(e.dir)) keepCopy(e.dir, at, `${i + 1}-${basename(e.dir)}`); });
     this.say(`Your edited copy of ${record.name} is in ${this.env.short(at)}.`);
     return at;
   }

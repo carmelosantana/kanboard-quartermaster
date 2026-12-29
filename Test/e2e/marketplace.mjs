@@ -16,7 +16,7 @@ await sender.enrol('admin');
 let t = Date.now();
 const pushed = await sender.json('push', source);
 const packages = pushed.packages;
-check('every package is sent', packages.length === 15 && packages.every(p => ['new', 'same'].includes(p.state)), `${packages.length} packages in ${Date.now() - t} ms: ${packages.map(p => `${p.name} ${p.state}`).join(', ')}`);
+check('every package is sent', packages.length === JSON.parse(readFileSync(join(source, '.claude-plugin/marketplace.json'), 'utf8')).plugins.length && packages.every(p => ['new', 'same'].includes(p.state)), `${packages.length} packages in ${Date.now() - t} ms: ${packages.map(p => `${p.name} ${p.state}`).join(', ')}`);
 const skills = packages.flatMap(p => { const at = join(source, 'plugins', p.name, 'skills'); return existsSync(at) ? readdirSync(at).filter(s => existsSync(join(at, s, 'SKILL.md'))).map(s => [p.name, s]) : []; });
 await Promise.all(packages.map(async p => {
   const v = await qm('admin', 'get*Package', {package_id: p.package_id});

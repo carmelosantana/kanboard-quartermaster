@@ -2,6 +2,7 @@
 import {existsSync, mkdirSync, openSync, readFileSync, closeSync, writeSync, statSync, readdirSync} from 'node:fs';
 import {join} from 'node:path';
 import {flush, readJson, remove, sha, writeFile} from './files.mjs';
+import {isHash} from './trust.mjs';
 
 export class State {
   constructor(env) {
@@ -27,14 +28,19 @@ export class State {
 
   // Contents, by hash
 
-  has(hash) { return existsSync(join(this.blobs, hash)); }
+  #at(hash) {
+    if (!isHash(hash)) throw new Error('That is not a hash: ' + JSON.stringify(hash));
+    return join(this.blobs, hash);
+  }
+  has(hash) { return existsSync(this.#at(hash)); }
   put(hash, bytes) {
+    const at = this.#at(hash);
     if (sha(bytes) !== hash) throw new Error('A file arrived with other contents than Kanboard announced. Nothing was installed from it.');
-    writeFile(join(this.blobs, hash), bytes);
+    writeFile(at, bytes);
   }
   get(hash) {
-    const bytes = readFileSync(join(this.blobs, hash));
-    if (sha(bytes) !== hash) { remove(join(this.blobs, hash)); throw new Error('A stored file was damaged on this computer. It is fetched again on the next run.'); }
+    const at = this.#at(hash), bytes = readFileSync(at);
+    if (sha(bytes) !== hash) { remove(at); throw new Error('A stored file was damaged on this computer. It is fetched again on the next run.'); }
     return bytes;
   }
   sweep(keep) {
