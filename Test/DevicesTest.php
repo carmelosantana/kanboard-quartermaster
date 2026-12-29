@@ -153,6 +153,31 @@ final class DevicesTest extends QuartermasterTestCase
         $this->assertSame(200, $this->ask('report', $token, ['number' => 1, 'packages' => [['package_id' => 999999, 'state' => 'edited', 'tree' => '']]])[0], 'a package that is gone meanwhile is skipped');
     }
 
+    public function testAReportCannotNameWhatItsPersonNeverHad(): void
+    {
+        [$id, $token] = $this->ready();
+        $secret = $this->make('secret-plans', $this->harbour, ['SKILL.md' => self::skill('x')], $this->root)['package']['id'];
+        $this->s->release($secret, 1);
+        $offered = $this->make('offered-only')['package']['id'];
+        $this->s->release($offered, 1);
+        $this->qm->people->assign($offered, 'all');
+        $tree = $this->s->version($secret, 1)['tree'];
+        $rows = array_map(static fn (int $p, int $project): array => ['package_id' => $p, 'project_id' => $project, 'state' => 'current', 'tree' => $tree], [$secret, $secret, $id, $offered], [0, $this->harbour, 0, 0]);
+        $this->assertSame(200, $this->ask('report', $token, ['number' => 1, 'packages' => $rows])[0]);
+        $names = function (): array {
+            $this->as($this->tom);
+            return array_column($this->qm->devices->mine()['devices'][0]['packages'], 'name');
+        };
+        $this->assertSame(['apples', 'offered-only'], $names());
+        $this->assertSame(0, (int) $this->qm->db->value('SELECT COUNT(*) FROM qm_reports WHERE package_id = ?', [$secret]));
+
+        // An edited copy stays on the computer when the person loses the package. That one they had.
+        $this->as($this->root);
+        $this->qm->people->unassign($this->qm->people->assignments($id)['assignments'][0]['id']);
+        $this->ask('report', $token, ['number' => 2, 'packages' => [['package_id' => $id, 'state' => 'edited', 'tree' => $this->as($this->root)->version($id, 1)['tree']]]]);
+        $this->assertSame(['offered-only', 'apples'], $names());
+    }
+
     public function testAManagerSeesWhoHasIt(): void
     {
         [$id] = $this->ready();

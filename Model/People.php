@@ -222,6 +222,12 @@ final class People
         ];
     }
 
+    /** Did this person ever answer for a version of it? Nothing gets onto a computer without a yes, and only who sees a package can give one. */
+    public function had(int $user, int $package): bool
+    {
+        return $this->app->db->value('SELECT id FROM qm_decisions WHERE user_id = ? AND package_id = ? LIMIT 1', [$user, $package]) !== null;
+    }
+
     private function accepted(array $said, array $version): bool
     {
         if (isset($said['yes'][$version['tree']])) {

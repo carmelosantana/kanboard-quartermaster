@@ -27,6 +27,9 @@ final class Risks
     /** Manifest entries that only name or describe. */
     private const CALM = ['$schema', 'name', 'displayName', 'version', 'description', 'author', 'homepage', 'repository', 'license', 'keywords', 'category', 'tags', 'icon', 'skills', 'interface'];
     private const TOOLS = ['allowed-tools', 'allowed_tools', 'allowedtools', 'tools', 'permissionmode', 'permission-mode', 'permissions', 'mcpservers', 'mcp-servers', 'mcp_servers'];
+    /** Entries of a header that only name, describe or sort. */
+    private const CALM_KEYS = ['name', 'title', 'description', 'version', 'author', 'authors', 'license', 'licence', 'homepage', 'repository', 'metadata', 'category', 'tags', 'keywords', 'compatibility', 'icon', 'color', 'model', 'effort',
+        'argument-hint', 'when_to_use', 'when-to-use', 'user-invocable', 'disable-model-invocation', 'paths', 'globs', 'alwaysapply'];
     /** Code blocks in these languages are data or prose. */
     private const CALM_CODE = ['json', 'jsonc', 'json5', 'yaml', 'yml', 'toml', 'md', 'markdown', 'text', 'txt', 'html', 'css', 'diff', 'csv', 'tsv', 'xml', 'ini', 'mermaid', 'svg', 'tree', 'log', 'output'];
     private const COMMANDS = '(?:sudo|curl|wget|npm|npx|pnpm|yarn|bunx?|pip3?|pipx|uvx?|cargo|go|gem|brew|apt|apt-get|dnf|git|gh|ssh|scp|rsync|rm|mv|cp|chmod|chown|ln|dd|kill|pkill|docker|podman|kubectl|systemctl|launchctl|crontab|node|deno|python3?|perl|ruby|php|bash|sh|zsh|eval|source|export|osascript|powershell|pwsh|nc|openssl|base64|mkfs|make|claude|codex|agy|grok|muse|opencode|pi)';
@@ -126,28 +129,57 @@ final class Risks
 
     private static function text(string $bytes, callable $add): void
     {
+        if (!mb_check_encoding($bytes, 'UTF-8') || str_contains($bytes, "\0")) {
+            $add('setting', $bytes, 'This file is not plain text.');
+            return;
+        }
         $body = $bytes = str_replace(["\r\n", "\r", "\xEF\xBB\xBF"], ["\n", "\n", ''], $bytes);
-        if (preg_match('/\A\s*---[ \t]*\n(.*?)\n---[ \t]*(?:\n|\z)/s', $bytes, $m)) {
-            $body = substr($bytes, strlen($m[0]));
-            $tools = $hooks = '';
-            // A key at the start of a line and everything indented (or listed) below it.
-            preg_match_all('/^["\']?([A-Za-z_-]+)["\']?[ \t]*:(.*(?:\n(?:[ \t]+.*|-.*|[ \t]*))*)/m', $m[1], $keys, PREG_SET_ORDER);
-            foreach ($keys as [, $key, $value]) {
-                $key = strtolower($key);
-                if ($key === 'hooks') {
-                    $hooks .= $value;
-                } elseif (in_array($key, self::TOOLS, true) && trim($value) !== '') {
-                    $tools .= $key.': '.trim($value)."\n";
-                }
+        if (preg_match('/\A\s*---/', $bytes) === 1) {
+            $header = null;
+            if (preg_match('/\A\s*---[ \t]*\n(.*?)(?<=\n)---[ \t]*(?:\n|\z)/s', $bytes, $m) === 1) {
+                $body = substr($bytes, strlen($m[0]));
+                $header = self::header($m[1]);
             }
-            $hooks !== '' && $add('hook', $hooks, trim($hooks));
-            $tools !== '' && $add('tools', $tools, trim($tools));
+            $said = static fn (array $keys): string => implode("\n", array_map(static fn (string $k): string => $k.': '.trim($header[$k]), $keys));
+            $all = array_keys(array_filter($header ?? [], static fn (string $value): bool => trim($value) !== ''));
+            $tools = array_values(array_intersect($all, self::TOOLS));
+            $rest = array_values(array_diff($all, self::TOOLS, self::CALM_KEYS, ['hooks']));
+            $header === null && $add('setting', $m[1] ?? $bytes, 'This header is written in an unusual way: '.trim($m[1] ?? $bytes));
+            isset($header['hooks']) && $add('hook', $header['hooks'], trim($header['hooks']));
+            $tools !== [] && $add('tools', $said($tools), $said($tools));
+            $rest !== [] && $add('setting', $said($rest), $said($rest));
         }
         // Commands an agent runs while it loads the text: !`command` and ```! blocks.
         if (preg_match_all('/(?:^|(?<=[\s(]))!`[^`\n]+`|^[ \t]*```+![^\n]*\n.*?^[ \t]*```/ms', $body, $m)) {
             $add('command', implode("\n", $m[0]), implode(' ', $m[0]));
         }
         self::words($body, $add);
+    }
+
+    /**
+     * The entries at the top of a text, or null when a line is not plainly "key: value" or something below one. YAML can
+     * write the same key in many more ways, and an agent may read those.
+     *
+     * @return ?array<string, string>
+     */
+    private static function header(string $text): ?array
+    {
+        if (preg_match('/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\x{85}\x{2028}\x{2029}\x{feff}]/u', $text) !== 0) {
+            return null;
+        }
+        $found = [];
+        $key = null;
+        foreach (explode("\n", $text) as $line) {
+            if (preg_match('/\A(["\']?)([A-Za-z_][\w-]*)\1[ \t]*:(?:[ \t]+(.*))?\z/', $line, $m) === 1) {
+                $key = strtolower($m[2]);
+                $found[$key] = (isset($found[$key]) ? $found[$key]."\n" : '').($m[3] ?? '');
+            } elseif ($key !== null && ($line === '' || str_contains(" \t-#", $line[0]))) {
+                $found[$key] .= "\n".$line;
+            } elseif (preg_match('/\A\s*(?:#|\z)/', $line) !== 1) {
+                return null;
+            }
+        }
+        return $found;
     }
 
     /** The commands and addresses in a file with hooks or servers, for the person who decides. The whole file is shown to them as well. */

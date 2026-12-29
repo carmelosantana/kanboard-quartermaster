@@ -65,7 +65,7 @@ final class Input
             $executable = $list && isset($file['executable']) ? self::yes($file['executable'], 'executable') : null;
             $text = $list ? ($file['content'] ?? null) : $file;
             if ($list && is_array($file) && isset($file['content_base64'])) {
-                $text = is_string($file['content_base64']) ? base64_decode($file['content_base64'], true) : null;
+                $text = is_string($file['content_base64']) ? self::base64($file['content_base64'], Tree::FILE_MAX) ?? throw new InvalidArgumentException('A file is larger than 2 MB: '.Packages::cut(is_string($path) ? $path : '', 120)) : null;
             }
             if (!is_string($path) || !is_string($text)) {
                 throw new InvalidArgumentException('Each file needs a path and its content as text or base64.');
@@ -81,6 +81,12 @@ final class Input
             $contents[$path] = [$text, $executable];
         }
         return $contents;
+    }
+
+    /** The bytes, false when it is no base64, or null when it is too much to unpack for that many bytes. Mail programs break its lines, hence the room. */
+    public static function base64(string $text, int $most): string|false|null
+    {
+        return strlen($text) > (int) ($most * 1.4) + 16 ? null : base64_decode($text, true);
     }
 
     /** @return list<string> */

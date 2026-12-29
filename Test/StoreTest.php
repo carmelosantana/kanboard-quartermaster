@@ -123,7 +123,7 @@ final class StoreTest extends QuartermasterTestCase
         $site = $this->make('site')['package']['id'];
         $own = $this->make('orchard', $this->orchard, as: $this->mia)['package']['id'];
         $text = ['skills/prune/SKILL.md' => self::skill(text: 'New')];
-        foreach ([[$this->mia, true, true, true], [$this->tom, true, true, false], [$this->vera, true, false, false], [$this->otto, false, false, false]] as [$user, $sees, $saves, $releases]) {
+        foreach ([[$this->mia, true, true, true], [$this->tom, true, false, false], [$this->vera, true, false, false], [$this->otto, false, false, false]] as [$user, $sees, $saves, $releases]) {
             $s = $this->as($user);
             $sees ? $this->assertSame('orchard', $s->package($own)['name']) : $this->denied(fn () => $s->package($own));
             $this->assertSame($sees ? ['orchard', 'site'] : ['site'], array_column($s->packages()['packages'], 'name'));
@@ -143,8 +143,14 @@ final class StoreTest extends QuartermasterTestCase
             $this->denied(fn () => $s->release($site, 1));
             $this->denied(fn () => $s->create('mine', self::files($text)));
         }
-        $this->assertSame(2, $this->as($this->tom)->save($own, 1, $text)['version']['number']);
-        $this->denied(fn () => $this->as($this->tom)->create('x', self::files($text), $this->harbour));
+        $this->as($this->tom);
+        $this->denied(fn () => $this->s->create('x', self::files($text), $this->orchard));
+        $this->denied(fn () => $this->s->replace($own, 1, self::files($text)));
+        $this->denied(fn () => $this->s->restore($own, 1));
+        $this->assertFalse($this->s->package($own)['may_edit']);
+        $sent = $this->qm->proposals->sendBack(['package_id' => $own, 'base' => 1, 'title' => 'From here', 'files' => $text], 'Laptop');
+        $this->assertSame(['suggestion', 1], [$sent['kind'], $this->s->package($own)['head']], 'a member suggests, also from a computer');
+        $this->assertSame(2, $this->as($this->mia)->save($own, 1, ['a.md' => 'Mine'])['version']['number']);
         $this->as($this->mia)->release($own, 2);
         $this->as($this->root)->release($site, 1);
         $this->denied(fn () => $this->s->package(999));

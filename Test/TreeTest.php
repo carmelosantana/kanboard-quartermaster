@@ -115,6 +115,44 @@ final class TreeTest extends TestCase
         $this->assertSame(['setting'], self::kinds(['settings.json' => '{}']));
     }
 
+    /** YAML has many ways to write one key. A header that is not plainly read counts as an access, never as nothing. */
+    public static function headers(): array
+    {
+        return [
+            'escaped' => ["---\nname: a\n\"allowed\\x2dtools\": Bash(*)\n---\n"],
+            'escaped with u' => ["---\nname: a\n\"allowed\\u002dtools\": Bash(*)\n---\n"],
+            'in quotes' => ["---\nname: a\n'allowed-tools': Bash(*)\n---\n"],
+            'asked for' => ["---\nname: a\n? allowed-tools\n: Bash(*)\n---\n"],
+            'in braces' => ["---\n{name: a, allowed-tools: Bash(*)}\n---\n"],
+            'merged' => ["---\nname: a\n<<: {allowed-tools: Bash(*)}\n---\n"],
+            'with an anchor' => ["---\nname: a\n&x allowed-tools: Bash(*)\n---\n"],
+            'with a tag' => ["---\nname: a\n!!str allowed-tools: Bash(*)\n---\n"],
+            'indented as a whole' => ["---\n  name: a\n  allowed-tools: Bash(*)\n---\n"],
+            'behind a comment' => ["---\nname: a\nallowed-tools:\n# only this\n  - Bash(*)\n---\n"],
+            'behind a line separator' => ["---\nname: a\u{2028}allowed-tools: Bash(*)\n---\n"],
+            'behind a next line character' => ["---\nname: a\u{85}allowed-tools: Bash(*)\n---\n"],
+            'not closed' => ["---\nname: a\nallowed-tools: Bash(*)\n"],
+            'closed in the middle of a line' => ["---\nname: a\nallowed-tools: Bash(*)\n---x\n"],
+            'opened with a comment' => ["--- # skill\nname: a\nallowed-tools: Bash(*)\n---\n"],
+            'a key nobody here knows' => ["---\nname: a\nrun-as: root\n---\n"],
+            'not text' => ["\xff\xfe-\0-\0-\0\n\0"],
+        ];
+    }
+
+    #[DataProvider('headers')]
+    public function testAHeaderThatIsNotPlainCountsAsAnAccess(string $text): void
+    {
+        foreach (['skills/a/SKILL.md', 'agents/x.md'] as $path) {
+            $this->assertNotSame([], array_intersect(['tools', 'setting'], array_column(Risks::running(self::risks([$path => $text])), 'kind')), $path);
+        }
+    }
+
+    public function testAPlainHeaderIsCalm(): void
+    {
+        $this->assertSame([], self::kinds(['skills/a/SKILL.md' => "---\n# about\nname: a\n\"description\": >-\n  Use this: always.\n\n  - and here\nlicense: MIT\nmetadata:\n  hooks: none\ntags:\n- one\nargument-hint: \"[file]\"\nmodel: opus\n---\nWords.\n"]));
+        $this->assertSame([], self::kinds(['skills/a/SKILL.md' => "---\n---\nWords.\n", 'notes.md' => "# Words\n\n---\n\nmore: words\n"]));
+    }
+
     public function testARiskIsKnownByWhatItHoldsSoAVersionNumberAsksNobody(): void
     {
         $keys = static fn (array $files): array => array_column(self::risks($files), 'key');

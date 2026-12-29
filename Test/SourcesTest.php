@@ -62,7 +62,10 @@ final class SourcesTest extends QuartermasterTestCase
         $this->as($this->tom);
         $this->denied(fn () => $this->qm->sources->push(self::commit(['README.md' => 'x'] + self::FILES, 'b')));
         $this->denied(fn () => $this->qm->sources->push(self::commit(self::FILES, 'b', ['name' => 'new'])));
-        $this->assertSame('needs', $this->qm->sources->push(['contents' => []] + self::commit(self::FILES, 'b', ['name' => 'new', 'project_id' => $this->orchard]))['state'], 'a member may in their project');
+        $new = ['contents' => []] + self::commit(self::FILES, 'b', ['name' => 'new', 'project_id' => $this->orchard]);
+        $this->denied(fn () => $this->qm->sources->push($new));
+        $this->as($this->mia);
+        $this->assertSame('needs', $this->qm->sources->push($new)['state'], 'a manager may in their project');
     }
 
     public function testChangingTheOwnerIsRecordedAndAsksEveryoneAgain(): void
@@ -148,13 +151,14 @@ final class SourcesTest extends QuartermasterTestCase
         $board = $this->make('orchard', $this->orchard, ['skills/prune/SKILL.md' => self::skill(), 'a.md' => "one\n"], $this->mia)['package']['id'];
         $this->as($this->mia)->save($board, 1, ['b.md' => 'other']);
         $body = ['package_id' => $board, 'base' => 1, 'title' => 'Better', 'files' => [['path' => 'a.md', 'content' => "two\n"]]];
-        $this->as($this->tom);
         $r = $this->qm->proposals->sendBack($body, 'Laptop');
         $this->assertSame(['version', 3, ['a.md', 'b.md', 'skills/prune/SKILL.md'], 'saved'], [$r['kind'], $r['version'], array_column($this->s->version($board, 3)['files'], 'path'), $this->s->version($board, 3)['state']]);
         $this->assertSame([], $this->qm->proposals->proposals()['proposals']);
         $this->assertSame('suggestion', $this->qm->proposals->sendBack(['files' => [['path' => 'a.md', 'content' => "three\n"]]] + $body, 'Laptop')['kind'], 'the same file was changed since');
-        $this->as($this->vera);
-        $this->assertSame('suggestion', $this->qm->proposals->sendBack($body, 'Phone')['kind'], 'someone who may not save there');
+        foreach ([$this->vera, $this->tom] as $user) {
+            $this->as($user);
+            $this->assertSame('suggestion', $this->qm->proposals->sendBack($body, 'Phone')['kind'], 'someone who may not save there');
+        }
         $this->as($this->root);
         $r = $this->qm->proposals->sendBack(['package_id' => $this->pushed(), 'base' => 1, 'title' => 'x', 'files' => [['path' => 'README.md', 'content' => 'y']]], 'Laptop');
         $this->assertSame('suggestion', $r['kind']);

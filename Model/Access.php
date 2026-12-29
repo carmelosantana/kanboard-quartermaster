@@ -9,8 +9,10 @@ use Kanboard\Core\Security\Role;
  * Who may do what. "No such thing" and "not for you" are one answer.
  *
  *  - A package without a project belongs to the site: everyone sees it, site managers change and release it.
- *  - A package with a project belongs to its people: viewers see it, members save, project managers release.
- *  - An agent has the rights of its role, but it never releases, approves or accepts. Only a person does.
+ *  - A package with a project belongs to its people: everyone on it sees it and may suggest, project managers save and
+ *    release.
+ *  - An agent has the rights of its role, but it never releases, approves or accepts. Only a person does. Who is an agent
+ *    is known from the Agents plugin. Without it every account counts as a person.
  */
 final class Access
 {
@@ -95,13 +97,13 @@ final class Access
 
     public function edits(int $user, array $package): bool
     {
-        return $this->mayAdd($user, (int) $package['project_id']);
+        return $this->manages($user, (int) $package['project_id']);
     }
 
     /** May this account make packages here? 0 is the site. */
     public function mayAdd(int $user, int $project): bool
     {
-        return $project === 0 ? $this->siteManager($user) : in_array($this->role($user, $project), [Role::PROJECT_MEMBER, Role::PROJECT_MANAGER], true);
+        return $this->manages($user, $project);
     }
 
     public function manages(int $user, int $project): bool

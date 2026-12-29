@@ -199,8 +199,8 @@ final class Service
     /** @return list<array> files in the form create() takes */
     private function unpack(mixed $archive): array
     {
-        $bytes = is_string($archive) ? base64_decode($archive, true) : false;
-        if ($bytes === false || $bytes === '' || strlen($bytes) > 20_000_000) {
+        $bytes = is_string($archive) ? Input::base64($archive, 20_000_000) : null;
+        if ($bytes === null || $bytes === false || $bytes === '' || strlen($bytes) > 20_000_000) {
             throw new InvalidArgumentException('archive must be a zip file as base64, up to 20 MB.');
         }
         $file = (string) tempnam(sys_get_temp_dir(), 'qm');

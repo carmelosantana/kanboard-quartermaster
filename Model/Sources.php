@@ -68,7 +68,7 @@ final class Sources
         }
         $contents = [];
         foreach ($list as [$path, $executable, , $hash]) {
-            $bytes = isset($sent[$hash]) ? base64_decode((string) $sent[$hash], true) : $this->app->store->bytes($hash);
+            $bytes = isset($sent[$hash]) ? (is_string($sent[$hash]) ? Input::base64($sent[$hash], Tree::FILE_MAX) : null) : $this->app->store->bytes($hash);
             if (!is_string($bytes) || !hash_equals($hash, hash('sha256', $bytes))) {
                 throw new InvalidArgumentException('This file arrived damaged: '.Packages::cut($path, 120));
             }

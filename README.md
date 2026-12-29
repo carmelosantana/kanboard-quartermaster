@@ -73,14 +73,23 @@ that name is there already and is not from Quartermaster, it is left alone and r
 
 | | Read | Suggest | Save | Release | Say yes |
 | --- | --- | --- | --- | --- | --- |
-| Member of a project | Its packages | Yes | | | For themselves |
-| Manager of a project | Its packages | Yes | Its packages | Its packages | For themselves |
+| Everyone with an account | The site's packages | Yes | | | For themselves |
+| Member of a project | Its packages too | Yes | | | For themselves |
+| Manager of a project | Its packages too | Yes | Its packages | Its packages | For themselves |
+| Account with the role Manager | The site's packages | Yes | The site's packages | The site's packages | For themselves |
 | Administrator | All | Yes | All | All | For themselves |
 | Agent | What its account sees | Yes | As far as its account may | Never | Never |
 | Computer | What its person accepted | Yes | | Never | Never |
 
 Something new that can run is accepted only on Kanboard's own page, never over the API. Can run means a program, a hook, a
-server, a permission or a command that runs while a skill loads.
+server, a permission or a command that runs while a skill loads. A skill whose header is written in an unusual way counts too.
+
+Everything else a person may do, they may also do over the API and MCP with their own token, and that includes releasing.
+Quartermaster knows from the Agents plugin which accounts are agents. Without that plugin an agent's account counts as a
+person, so install it, or give agents accounts that manage nothing.
+
+A yes is for the exact files of a version. When a later version has the very same files, as after bringing an old one back,
+the answer someone gave still counts, a no as well as a yes.
 
 ## How it stays safe
 

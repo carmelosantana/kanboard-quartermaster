@@ -123,6 +123,9 @@ final class Devices
         }
         // Copies that stayed although the person no longer has the package, because they were edited there.
         foreach ($reports as $r) {
+            if (!$this->app->people->had((int) $d['user_id'], (int) $r['package_id'])) {
+                continue;
+            }
             $packages[] = $this->state(['package_id' => (int) $r['package_id'], 'project_id' => (int) $r['project_id'], 'name' => $r['name'], 'project' => '', 'install' => null, 'offered' => null, 'decision' => ''], $r, $unseen) + ['left' => true];
         }
         // Only what the computer reported counts. One agent that lacks something shows, even when the package is in place elsewhere.
@@ -285,15 +288,20 @@ final class Devices
         if (!is_array($list) || !array_is_list($list) || count($list) > 500) {
             throw new InvalidArgumentException('packages must be a list.');
         }
+        // A computer can only have what its person has, or had before they lost it. Anything else it names is left out,
+        // so that a report is no way to ask which packages there are.
+        $user = (int) $device['user_id'];
+        $mine = array_fill_keys(array_map(static fn (array $e): string => $e['package_id'].':'.$e['project_id'], $this->app->people->set($user)['entries']), true);
         $rows = [];
         foreach ($list as $p) {
-            $tree = $p['tree'] ?? '';
+            $tree = is_array($p) ? $p['tree'] ?? '' : null;
             if (!is_array($p) || !in_array($p['state'] ?? null, self::STATES, true) || !is_string($tree) || !preg_match('/\A(?:[0-9a-f]{64})?\z/', $tree)) {
                 throw new InvalidArgumentException('Each package needs a package_id, a state and the tree it has.');
             }
             $id = Input::number($p['package_id'] ?? null, 'package_id', 1);
-            if ($this->app->packages->find($id) !== null) {
-                $rows[] = ['package_id' => $id, 'project_id' => Input::number($p['project_id'] ?? 0, 'project_id'), 'state' => $p['state'], 'tree' => $tree, 'note' => Packages::cut(Input::text($p['note'] ?? '', 'note', 2000), 500), 'places' => $this->places($p['places'] ?? [])];
+            $project = Input::number($p['project_id'] ?? 0, 'project_id');
+            if (isset($mine[$id.':'.$project]) || $this->app->people->had($user, $id)) {
+                $rows[] = ['package_id' => $id, 'project_id' => $project, 'state' => $p['state'], 'tree' => $tree, 'note' => Packages::cut(Input::text($p['note'] ?? '', 'note', 2000), 500), 'places' => $this->places($p['places'] ?? [])];
             }
         }
         $facts = [
