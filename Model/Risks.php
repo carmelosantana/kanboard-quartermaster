@@ -50,8 +50,8 @@ final class Risks
     private const MANIFESTS = '/(?:^|\/)(?:\.[a-z]+-plugin\/[^\/]+|plugin|gemini-extension)\.json$/i';
     /** Manifest entries that only name or describe. */
     private const CALM = ['$schema', 'name', 'displayName', 'version', 'description', 'author', 'homepage', 'repository', 'license', 'keywords', 'category', 'tags', 'icon', 'skills', 'interface'];
-    /** Manifest entries that name folders with texts for the agent. */
-    private const LISTS = ['agents', 'commands', 'outputStyles'];
+    /** Manifest entries that name texts for the agent, or folders with them. */
+    private const LISTS = ['agents', 'commands', 'outputStyles', 'contextFileName'];
     /** Entries of a file with hooks or servers that start nothing. */
     private const SAID = ['$schema', 'name', 'title', 'type', 'transport', 'matcher', 'if', 'description', 'statusMessage'];
     private const ADDRESSES = ['url', 'serverUrl', 'httpUrl'];
@@ -62,7 +62,9 @@ final class Risks
     private const READERS = ['sh', 'bash', 'zsh', 'dash', 'ksh', 'node', 'bun', 'python', 'python3', 'ruby', 'perl', 'php'];
     /** Programs that start no file of a package unless it is named. What they fetch is another matter, for the person who decides. */
     private const OTHERS = ['npx', 'bunx', 'uvx', 'pipx', 'git', 'gh', 'ls', 'cat', 'head', 'tail', 'wc', 'pwd', 'date', 'echo', 'which', 'jq'];
-    private const TOOLS = ['allowed-tools', 'allowed_tools', 'allowedtools', 'tools', 'permissionmode', 'permission-mode', 'permissions', 'mcpservers', 'mcp-servers', 'mcp_servers'];
+    private const TOOLS = ['allowed-tools', 'allowed_tools', 'allowedtools', 'tools', 'permissionmode', 'permission-mode', 'permissions'];
+    /** Entries of a header that start something by themselves. */
+    private const HEADER_SERVERS = ['mcpservers', 'mcp-servers', 'mcp_servers'];
     /** Entries of a header that only name, describe or sort. */
     private const CALM_KEYS = ['name', 'title', 'description', 'version', 'author', 'authors', 'license', 'licence', 'homepage', 'repository', 'metadata', 'category', 'tags', 'keywords', 'compatibility', 'icon', 'color', 'model', 'effort',
         'argument-hint', 'when_to_use', 'when-to-use', 'user-invocable', 'disable-model-invocation', 'paths', 'globs', 'alwaysapply'];
@@ -84,7 +86,7 @@ final class Risks
         $left = self::STARTS_MAX;
         $open = static function (string $bytes) use (&$left, $contents): bool {
             $left -= strlen($bytes);
-            return $left < 0 || !self::settled(Shape::json($bytes), $contents);
+            return $left < 0 || !self::settled(Shape::json($bytes), $contents, $left);
         };
         try {
             $named = self::named($contents);
@@ -98,7 +100,8 @@ final class Risks
                 $words = in_array($kind, self::WORDS, true);
                 $any = $any || $open;
                 $told = $told || $kind === 'shell';
-                $whole[$path] = ($whole[$path] ?? false) || (!$words && strlen($what) >= strlen($bytes));
+                // Only what holds every byte of the file speaks for the file. A part of it can be longer than the whole.
+                $whole[$path] = ($whole[$path] ?? false) || (!$words && str_ends_with($what, $bytes));
                 $key = $kind.':'.($words ? '' : $path).':'.substr(hash('sha256', $what), 0, 32);
                 if ($words && !isset($found[$key]) && count($found) >= self::MOST) {
                     throw new RuntimeException('There is too much in it to name.');
@@ -110,7 +113,7 @@ final class Risks
             } elseif (preg_match(self::SERVERS, $path)) {
                 $add('server', $bytes, self::starts($bytes), $open($bytes));
             } elseif (preg_match(self::MANIFESTS, $path)) {
-                self::manifest($bytes, $contents, $add);
+                self::manifest($bytes, $contents, $left, $add);
                 // To a shell the line that describes a package is a command like any other.
                 isset($named[$path]) && $add('program', '-'.$bytes);
             } elseif (preg_match(self::SETTINGS, $path)) {
@@ -181,22 +184,11 @@ final class Risks
     {
         $starts = $lists = $says = '';
         $size = 0;
+        $settings = [];
         foreach ($contents as $path => [$bytes]) {
             $path = (string) $path;
-            if (preg_match(self::HOOKS, $path) || preg_match(self::SERVERS, $path) || preg_match(self::SETTINGS, $path) || preg_match(self::MANIFESTS, $path)) {
-                if (($size += strlen($bytes)) > self::STARTS_MAX) {
-                    throw new RuntimeException('There is too much to start.');
-                }
-                $data = Shape::json($bytes);
-                if ($data === null) {
-                    $starts .= "\n".str_replace('\\/', '/', $bytes);
-                } else {
-                    if (preg_match(self::MANIFESTS, $path)) {
-                        $lists .= "\n".implode("\n", self::strings(array_intersect_key($data, array_flip(self::LISTS))));
-                        $data = array_diff_key($data, array_flip([...self::CALM, ...self::LISTS]));
-                    }
-                    $starts .= "\n".implode("\n", self::strings($data));
-                }
+            if (preg_match(self::HOOKS, $path) || preg_match(self::SERVERS, $path) || preg_match(self::SETTINGS, $path) || preg_match(self::MANIFESTS, $path) || (preg_match(self::DATA, $path) && !self::calm($path, $bytes))) {
+                $settings[$path] = true;
             }
             $says .= preg_match('/\.(?:md|mdc|markdown|txt)$/i', $path) ? $bytes."\n" : '';
             $loads = preg_match(self::TEXTS, $path) ? implode("\n", self::loading($path, $bytes)) : '';
@@ -207,12 +199,41 @@ final class Risks
                 $starts .= "\n".$loads;
             }
         }
+        // Settings can name more files with settings, whatever these are called.
+        for ($next = array_map(strval(...), array_keys($settings)); $next !== [];) {
+            $path = array_pop($next);
+            $bytes = $contents[$path][0];
+            if (($size += strlen($bytes)) > self::STARTS_MAX) {
+                throw new RuntimeException('There is too much to start.');
+            }
+            $data = Shape::json($bytes);
+            if ($data === null) {
+                $starts .= "\n".str_replace('\\/', '/', $bytes);
+                continue;
+            }
+            if (preg_match(self::MANIFESTS, $path)) {
+                $lists .= "\n".implode("\n", self::strings(array_intersect_key($data, array_flip(self::LISTS))));
+                $data = array_diff_key($data, array_flip([...self::CALM, ...self::LISTS]));
+            }
+            foreach (self::strings($data) as $string) {
+                $starts .= "\n".$string;
+                $more = self::here($string);
+                if (isset($contents[$more]) && !isset($settings[$more])) {
+                    $settings[$more] = true;
+                    Shape::json($contents[$more][0]) !== null && $next[] = $more;
+                }
+            }
+        }
         $starts = strtolower(self::tidyPaths($starts));
         $lists = strtolower(self::tidyPaths($lists));
         $says = strtolower($says);
         $piece = '~[^\s"\'`=:;|&<>(),]+~';
         $word = '["\'`]?([^\s"\'`;|&<>()]+)';
         $started = self::all($piece, $starts);
+        foreach ($started as $option) {
+            // "-fnotes.md" and "@notes.md" name a file too.
+            array_push($started, ltrim($option, '-@+%'), preg_replace('~\A-\w[@+%]?~', '', $option));
+        }
         // What a shell or an interpreter starts is a program, also a text: "bash notes.md". A dot does the same where a command begins.
         $shell = self::lasts([...$started, ...self::all('~(?:(?:^[ \t>$]*|[;&|(]\s*|(?<![^\s(\[])`)\.|\b(?:source|bash|sh|zsh|python3?|node|deno|ruby|perl|php))\s+(?:-\w+\s+)*'.$word.'~m', $says, 1)]);
         // Of anything else than a text it is enough that the words say "run", or that a line of code begins with it.
@@ -262,11 +283,14 @@ final class Risks
 
     /**
      * Do these settings say plainly which files they take? Every entry has to be one that is known here, in the one way it
-     * is known. An entry or a value nobody here knows is no.
+     * is known. An entry or a value nobody here knows is no. When it names a file, that file holds settings too, whatever
+     * it is called, and has to say it as plainly.
+     *
+     * @param int $left bytes that may still be read
      */
-    private static function settled(?array $data, array $contents): bool
+    private static function settled(?array $data, array $contents, int &$left, int $deep = 0): bool
     {
-        if ($data === null) {
+        if ($data === null || $deep > 3) {
             return false;
         }
         if (isset($data['command']) || isset($data['args'])) {
@@ -284,11 +308,11 @@ final class Risks
             $fine = match (true) {
                 !is_string($value) && !is_array($value) => true,
                 in_array($key, ['env', 'headers', 'http_headers'], true) => is_array($value) && self::given($value),
-                is_array($value) => self::settled($value, $contents),
+                is_array($value) => self::settled($value, $contents, $left, $deep),
                 in_array($key, self::SAID, true) => true,
                 in_array($key, self::ADDRESSES, true) => preg_match('~\A(?:https?|wss?)://[\w@%+=:,./?&#\~-]+\z~', $value) === 1,
                 $key === 'cwd' => preg_match('~\A(?:\./?|\$\{?(?:'.self::HERE.')\}?/?|'.self::WORD.')\z~', $value) === 1,
-                default => isset($contents[self::here($value)]),
+                default => ($left -= strlen($contents[self::here($value)][0] ?? '')) >= 0 && self::settled(Shape::json($contents[self::here($value)][0] ?? ''), $contents, $left, $deep + 1),
             };
             if (!$fine) {
                 return false;
@@ -370,7 +394,7 @@ final class Risks
         return $text;
     }
 
-    private static function manifest(string $bytes, array $contents, callable $add): void
+    private static function manifest(string $bytes, array $contents, int &$left, callable $add): void
     {
         $data = Shape::json($bytes);
         if ($data === null) {
@@ -381,7 +405,7 @@ final class Risks
         if ($rest !== []) {
             ksort($rest);
             $lists = array_intersect_key($rest, array_flip(self::LISTS));
-            $add('setting', (string) json_encode($rest), implode(', ', array_keys($rest)), !self::settled(array_diff_key($rest, $lists), $contents) || !self::given(array_merge(...array_map(static fn (mixed $v): array => is_array($v) && array_is_list($v) ? $v : [$v], array_values($lists)))));
+            $add('setting', (string) json_encode($rest), implode(', ', array_keys($rest)), !self::settled(array_diff_key($rest, $lists), $contents, $left) || !self::given(array_merge(...array_map(static fn (mixed $v): array => is_array($v) && array_is_list($v) ? $v : [$v], array_values($lists)))));
         }
     }
 
@@ -401,9 +425,11 @@ final class Risks
             $said = static fn (array $keys): string => implode("\n", array_map(static fn (string $k): string => $k.': '.trim($header[$k]), $keys));
             $all = array_keys(array_filter($header ?? [], static fn (string $value): bool => trim($value) !== ''));
             $tools = array_values(array_intersect($all, self::TOOLS));
-            $rest = array_values(array_diff($all, self::TOOLS, self::CALM_KEYS, ['hooks']));
+            $servers = array_values(array_intersect($all, self::HEADER_SERVERS));
+            $rest = array_values(array_diff($all, self::TOOLS, self::HEADER_SERVERS, self::CALM_KEYS, ['hooks']));
             $header === null && $add('setting', $m[1] ?? $bytes, 'This header is written in an unusual way: '.trim(substr($m[1] ?? $bytes, 0, 2000)), true);
             isset($header['hooks']) && $add('hook', $header['hooks'], trim($header['hooks']), true);
+            $servers !== [] && $add('server', $said($servers), $said($servers), true);
             $tools !== [] && $add('tools', $said($tools), $said($tools));
             $rest !== [] && $add('setting', $said($rest), $said($rest), true);
         }

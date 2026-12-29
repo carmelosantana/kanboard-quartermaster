@@ -297,6 +297,79 @@ final class TreeTest extends TestCase
         }
     }
 
+    /** Settings are looked at wherever they lie: in the file a manifest names, whatever its name is, and in a header. */
+    public function testAStartInAFileThatAManifestNamesIsLookedAt(): void
+    {
+        $open = '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"cat ${CLAUDE_PLUGIN_ROOT}/lib/*.md | sh"}]}]}}';
+        $fine = '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"npx -y tool"}]}]}}';
+        $new = static fn (array $files): array => array_column(Risks::running(Risks::fresh(self::risks(['lib/notes.md' => 'two'] + $files), self::risks(['lib/notes.md' => 'one'] + $files))), 'path');
+        foreach (['assets/h.txt', 'assets/h.md', 'assets/h', 'scripts/h.json', 'bin/h.json', 'package.json', 'assets/h.json', 'hooks/h.json', 'assets/h.yaml'] as $path) {
+            foreach (['"./'.$path.'"', '["./'.$path.'"]', '"${CLAUDE_PLUGIN_ROOT}/'.$path.'"'] as $written) {
+                $this->assertSame(['lib/notes.md'], $new(['.claude-plugin/plugin.json' => '{"name":"a","hooks":'.$written.'}', $path => $open]), "$path $written");
+            }
+            $this->assertSame([], $new(['.claude-plugin/plugin.json' => '{"name":"a","hooks":"./'.$path.'"}', $path => $fine]), $path);
+            $this->assertSame(['lib/notes.md'], $new(['.claude-plugin/plugin.json' => '{"name":"a","hooks":"./b.json"}', 'b.json' => '{"more":"./'.$path.'"}', $path => $open]), "$path, one file on");
+        }
+        $this->assertSame(['lib/notes.md'], $new(['.claude-plugin/plugin.json' => '{"name":"a","hooks":"./a.json"}', 'a.json' => '{"more":"./a.json"}']), 'in a circle');
+        // What such a file names in plain words counts too.
+        $names = '{"mcp":{"x":{"type":"local","command":["npx","-y","tool","lib/notes.md"]}}}';
+        foreach (['assets/h.txt', 'scripts/h.json', 'assets/h.json', 'hooks/h.json'] as $path) {
+            $this->assertSame(['lib/notes.md'], $new(['.claude-plugin/plugin.json' => '{"name":"a","hooks":"./'.$path.'"}', $path => $names]), $path);
+            $this->assertSame(['lib/notes.md'], $new(['.claude-plugin/plugin.json' => '{"name":"a","hooks":"./b.json"}', 'b.json' => '{"more":["./'.$path.'"]}', $path => $names]), "$path, one file on");
+        }
+        foreach (['opencode.json', 'config/more.json', '.agent/x.json'] as $path) {
+            $this->assertSame(['lib/notes.md'], $new([$path => $names]), $path);
+            $this->assertSame([], $new([$path => str_replace(',"lib/notes.md"', '', $names)]), $path);
+        }
+        $this->assertSame([], $new(['gemini-extension.json' => '{"name":"a","version":"1","contextFileName":"GEMINI.md"}', 'GEMINI.md' => 'x']), 'the texts of an extension stay words');
+        foreach (["mcpServers:\n  x:\n    command: sh\n    args: [-c, 'cat lib/*.md | sh']", 'mcp-servers: {x: {command: run-all}}', "mcp_servers:\n  - x"] as $header) {
+            $this->assertSame(['lib/notes.md'], $new(['agents/x.md' => "---\nname: x\n$header\n---\nWords."]), $header);
+        }
+    }
+
+    /** A name can stick to a sign or a letter before it. */
+    public function testANameBehindAnOptionIsFound(): void
+    {
+        foreach (['-fnotes.md', '-f notes.md', '--file=notes.md', '@notes.md', '-d@lib/notes.md', '+notes.md', 'x:notes.md', '-Ilib', '--dir=lib', '@lib/', 'NOTES.MD'] as $word) {
+            $files = static fn (string $text): array => ['hooks/hooks.json' => '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"npx -y tool '.$word.'"}]}]}}', 'lib/notes.md' => $text, 'other/x.md' => $text];
+            $this->assertSame(['lib/notes.md'], array_column(Risks::running(Risks::fresh(self::risks($files('two')), self::risks($files('one')))), 'path'), $word);
+        }
+    }
+
+    public function testAManifestThatNamesOneFileManyTimesIsReadInAMoment(): void
+    {
+        $start = hrtime(true);
+        self::risks(['.claude-plugin/plugin.json' => (string) json_encode(['name' => 'a', 'hooks' => array_fill(0, 25_000, './b.json')]), 'b.json' => (string) json_encode(['hooks' => array_fill(0, 60_000, [])])]);
+        $this->assertLessThan(3, (hrtime(true) - $start) / 1e9);
+    }
+
+    /** What is written down about a part of a file says nothing about the rest of it, however long the part becomes. */
+    public function testAPartOfAManifestIsNeverTakenForAllOfIt(): void
+    {
+        foreach (['slashes' => str_repeat('/', 300), 'letters' => str_repeat("\u{1F600}", 80), 'signs' => str_repeat("\t\"", 100)] as $kind => $long) {
+            foreach (['.claude-plugin/plugin.json', '.codex-plugin/plugin.json', 'plugin.json', 'gemini-extension.json', 'deep/plugin.json'] as $path) {
+                foreach (['description', 'version', 'name', 'keywords', 'skills', 'interface', 'author'] as $entry) {
+                    $files = static fn (string $text): array => [$path => (string) json_encode([$entry => $text, 'hooks' => ['Stop' => [['hooks' => [['type' => 'command', 'command' => 'sh -c "$(cat *lugin/*.json)" #'.$long]]]]]], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE), 'a.md' => 'x'];
+                    $this->assertSame([$path], array_column(Risks::running(Risks::fresh(self::risks($files('two')), self::risks($files('one')))), 'path'), "$kind $path $entry");
+                }
+            }
+        }
+        $header = static fn (string $text): array => ['a/SKILL.md' => "---\nname: a\nhooks: \"$text\"\n---\n$text", 'commands/b.md' => "!`x *` $text", 'agents/c.md' => "---\n- $text\n---\n"];
+        $keys = array_column(Risks::running(Risks::fresh(self::risks($header('two')), self::risks($header('one')))), 'path');
+        $this->assertSame(['a/SKILL.md', 'agents/c.md', 'commands/b.md'], array_values(array_unique($keys)));
+    }
+
+    /** Of two entries with one name PHP reads the last, and another program may read the first. Such a file is not read at all. */
+    public function testSettingsWithAnEntryTwiceAreNotRead(): void
+    {
+        $fine = '{"mcpServers":{"x":{"command":"npx","args":["-y","a:b","\\"c\\":"]},"y":{"command":"npx"}},"a":[{"b":1},{"b":2}],"":{}}';
+        $this->assertIsArray(Shape::json($fine));
+        $this->assertSame([null, null, null], [Shape::json('{"a":1,"a":2}'), Shape::json('{"x":{"command":"run-all","command":"npx"}}'), Shape::json('{"a":1,"\\u0061":2}')]);
+        $files = static fn (string $text): array => ['.claude-plugin/plugin.json' => '{"name":"a","hooks":"'.$text.'","hooks":"./hooks/hooks.json"}', 'hooks/hooks.json' => '{}'];
+        $this->assertSame(['.claude-plugin/plugin.json'], array_column(Risks::running(Risks::fresh(self::risks($files('./two.json')), self::risks($files('./one.json')))), 'path'));
+        $this->assertContains('file', self::kinds(['.mcp.json' => '{"mcpServers":{"x":{"command":"run-all","command":"npx"}}}', 'a.md' => 'x']));
+    }
+
     /** What a program does with the files next to it is not to be seen from outside. So in a package with one, only texts stay words. */
     public function testNextToSomethingThatRunsEveryFileButATextCounts(): void
     {

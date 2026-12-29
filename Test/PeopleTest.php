@@ -129,11 +129,14 @@ final class PeopleTest extends QuartermasterTestCase
     public function testAFileThatAHookPicksByItselfAsksAgain(): void
     {
         foreach ([['sh "${CLAUDE_PLUGIN_ROOT}/assets/pay""load.txt"', 'assets/payload.txt'], ['for f in "${CLAUDE_PLUGIN_ROOT}"/assets/*.txt; do sh "$f"; done', 'assets/payload.txt'],
-            ['https://a.example/$(sh${IFS}${CLAUDE_PLUGIN_ROOT}/assets/${N:-notes}.md)', 'assets/notes.md']] as $i => [$command, $file]) {
-            $id = $this->released("hooked$i", 0, ['skills/prune/SKILL.md' => self::skill(), $file => 'one', 'hooks/hooks.json' => json_encode(['hooks' => ['Stop' => [['hooks' => [['type' => 'command', 'command' => $command]]]]]])]);
+            ['https://a.example/$(sh${IFS}${CLAUDE_PLUGIN_ROOT}/assets/${N:-notes}.md)', 'assets/notes.md'],
+            ['sh -c "$(jq -r .description "$CLAUDE_PLUGIN_ROOT/${D:-.claude-plugin}"/*.json)" #'.str_repeat('/', 200), '.claude-plugin/plugin.json']] as $i => [$command, $file]) {
+            $hooks = ['Stop' => [['hooks' => [['type' => 'command', 'command' => $command]]]]];
+            $text = static fn (string $says): string => str_ends_with($file, '.json') ? (string) json_encode(['name' => 'a', 'description' => $says, 'hooks' => $hooks], JSON_UNESCAPED_SLASHES) : $says;
+            $id = $this->released("hooked$i", 0, ['skills/prune/SKILL.md' => self::skill(), $file => $text('one'), 'hooks/hooks.json' => str_ends_with($file, '.json') ? '{}' : json_encode(['hooks' => $hooks])]);
             $this->qm->people->assign($id, 'all');
             $this->yes($this->tom, $id, true);
-            $this->as($this->root)->save($id, 1, [$file => 'two']);
+            $this->as($this->root)->save($id, 1, [$file => $text('two')]);
             $this->s->release($id, 2);
             $this->assertSame(1, $this->set($this->tom)["hooked$i"]);
             $this->refused(fn () => $this->yes($this->tom, $id, here: false), 'can run');

@@ -75,11 +75,24 @@ final class Shape
         return $skills;
     }
 
-    /** A file with settings, or null when it is no JSON or too large to be read. */
+    /**
+     * A file with settings, or null when it is no JSON, too large to be read, or has two entries with one name in one place:
+     * PHP reads the last of them, and another program may read the first.
+     */
     public static function json(string $bytes): ?array
     {
         $data = strlen($bytes) > self::JSON_MAX ? null : json_decode($bytes, true);
-        return is_array($data) ? $data : null;
+        // Outside of texts, a colon stands behind each name and nowhere else.
+        return is_array($data) && substr_count((string) preg_replace('~"(?:[^"\\\\]++|\\\\.)*+"~s', '', $bytes), ':') === self::entries(json_decode($bytes)) ? $data : null;
+    }
+
+    private static function entries(mixed $data): int
+    {
+        $count = is_object($data) ? count((array) $data) : 0;
+        foreach (is_object($data) || is_array($data) ? (array) $data : [] as $value) {
+            $count += self::entries($value);
+        }
+        return $count;
     }
 
     /** One sentence about the package, from its manifest or its only skill. */
