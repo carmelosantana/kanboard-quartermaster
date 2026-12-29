@@ -1,7 +1,7 @@
 // What the client remembers: who it is (config.json) and what it installed (lock.json).
 import {existsSync, mkdirSync, openSync, readFileSync, closeSync, writeSync, statSync, readdirSync} from 'node:fs';
 import {join} from 'node:path';
-import {readJson, remove, sha, writeFile} from './files.mjs';
+import {flush, readJson, remove, sha, writeFile} from './files.mjs';
 
 export class State {
   constructor(env) {
@@ -20,10 +20,10 @@ export class State {
     if (lock.format !== 1) throw new Error('A newer version of this client wrote the lock file. Update the client.');
     return lock;
   }
-  saveLock(lock) { writeFile(this.lockFile, JSON.stringify(lock, null, 1) + '\n'); }
+  saveLock(lock) { writeFile(this.lockFile, JSON.stringify(lock, null, 1) + '\n'); flush(this.env.data); }
 
   journal() { return readJson(this.journalFile, null); }
-  saveJournal(journal) { journal === null ? remove(this.journalFile) : writeFile(this.journalFile, JSON.stringify(journal)); }
+  saveJournal(journal) { if (journal === null) return remove(this.journalFile); writeFile(this.journalFile, JSON.stringify(journal)); flush(this.env.data); }
 
   // Contents, by hash
 

@@ -1,7 +1,7 @@
 // Folders of files: reading, hashing, writing. A tree is a Map from path to {bytes, x}. The hash is the board's own:
 // one line "path NUL mode NUL size NUL sha256 LF" for each file, sorted by the bytes of the path.
 import {createHash, randomBytes} from 'node:crypto';
-import {existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, writeFileSync, chmodSync, openSync, fsyncSync, closeSync, lstatSync} from 'node:fs';
+import {existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, writeFileSync, fchmodSync, openSync, fsyncSync, closeSync, lstatSync} from 'node:fs';
 import {dirname, join} from 'node:path';
 
 export const sha = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -56,16 +56,29 @@ export function readTree(folder, known = []) {
 
 const executable = path => process.platform !== 'win32' && (lstatSync(path).mode & 0o100) !== 0;
 
+/** Writes a folder and waits until it is on the disk. After a power cut a file that was only written is there, but empty. */
 export function writeTree(folder, files) {
   mkdirSync(folder, {recursive: true});
-  const made = new Set();
+  const made = new Set([folder]);
   for (const [path, f] of files) {
     const to = join(folder, path);
-    const parent = dirname(to);
-    if (!made.has(parent)) { mkdirSync(parent, {recursive: true}); made.add(parent); }
-    writeFileSync(to, f.bytes);
-    chmodSync(to, f.x ? 0o755 : 0o644);
+    if (!made.has(dirname(to))) mkdirSync(dirname(to), {recursive: true});
+    for (let up = dirname(to); !made.has(up); up = dirname(up)) made.add(up);
+    const handle = openSync(to, 'w');
+    try { writeFileSync(handle, f.bytes); fchmodSync(handle, f.x ? 0o755 : 0o644); fsyncSync(handle); } finally { closeSync(handle); }
   }
+  for (const each of made) flush(each);
+}
+
+/** Waits until a file, or the list of names in a folder, is on the disk. Where that cannot be asked, as for a folder on Windows, it goes on. */
+export function flush(path) {
+  let handle;
+  try { handle = openSync(path, 'r'); fsyncSync(handle); } catch { /* not possible here */ } finally { if (handle !== undefined) closeSync(handle); }
+}
+/** The same for a whole folder that another program wrote. */
+export function flushTree(folder) {
+  for (const entry of readdirSync(folder, {withFileTypes: true})) if (entry.isDirectory()) flushTree(join(folder, entry.name)); else if (entry.isFile()) flush(join(folder, entry.name));
+  flush(folder);
 }
 
 /** Writes beside the file and puts it in place in one step, so a crash leaves the old file or the new one. */

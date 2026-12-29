@@ -11,7 +11,7 @@ import {Away, Board, Refused, address} from './board.mjs';
 import {CONVERTER, back, market} from './convert.mjs';
 import {NEXT, TITLES, copyOf, detect, lacking, places} from './agents.mjs';
 import {Env, real} from './env.mjs';
-import {checkPaths, clearAway, differences, listHash, listOf, readTree, remove, rename, sha, writeFile, writeTree} from './files.mjs';
+import {checkPaths, clearAway, differences, flush, flushTree, listHash, listOf, readTree, remove, rename, sha, writeFile, writeTree} from './files.mjs';
 import {State} from './state.mjs';
 import {branch, push, repository, treeAt} from './git.mjs';
 import {excludes} from './checkouts.mjs';
@@ -402,6 +402,7 @@ export class Client {
       if (s.link) link(s.link, s.staged); else writeTree(s.staged, s.files);
       this.#crash('staging');
     }
+    for (const root of roots) { flush(root); flush(dirname(root)); }
     this.state.saveJournal({phase: 'swap', roots, key, next, steps: steps.map(({dir, staged, old}) => ({dir, staged, old}))});
     this.#crash('journal');
     this.#finish(this.state.journal(), lock);
@@ -416,6 +417,7 @@ export class Client {
       if (s.staged) { mkdirSync(dirname(s.dir), {recursive: true}); rename(s.staged, s.dir); }
       this.#crash('swapped');
     }
+    for (const up of new Set(journal.steps.map(s => dirname(s.dir)))) flush(up);
     if (journal.next === null) delete lock.packages[journal.key]; else lock.packages[journal.key] = journal.next;
     this.state.saveLock(lock);
     this.#crash('locked');
@@ -499,6 +501,7 @@ export class Client {
       const copy = readTree(made, listOf(given).map(f => f[0]));
       const lacks = lacking(place, given, copy);
       if (lacks.length) throw new Error(`${TITLES[place.agent]} has other files than it was given: ${lacks.slice(0, 3).join(', ')}`);
+      flushTree(made);
       row.copy = {dir: made, files: listOf(copy)};
     }
     Object.assign(row, {tree: record.tree, converter: CONVERTER});

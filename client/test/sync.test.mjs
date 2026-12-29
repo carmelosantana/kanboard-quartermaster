@@ -130,6 +130,35 @@ test('a folder that cannot be renamed, because an image brought it, is replaced 
   assert.deepEqual([existsSync(market(c, 'orchard')), existsSync(join(c.home, '.codex/skills/orchard-prune')), leftovers(c.home)], [false, false, []]);
 });
 
+test('every file is on the disk before its folder goes into place, and that before it is written down', async t => {
+  // Without it a power cut leaves empty files that look like someone's edit.
+  const board = await fakeBoard(t), c = await computer(board, {agents: ['claude', 'codex']});
+  const real = {openSync: fs.openSync, fsyncSync: fs.fsyncSync, closeSync: fs.closeSync, renameSync: fs.renameSync}, open = new Map(), safe = new Set(), waiting = new Set(), late = [];
+  let placed = 0;
+  fs.openSync = (path, ...more) => { const h = real.openSync(path, ...more); open.set(h, String(path)); return h; };
+  fs.closeSync = h => { open.delete(h); return real.closeSync(h); };
+  fs.fsyncSync = h => { safe.add(open.get(h)); waiting.delete(open.get(h)); return real.fsyncSync(h); };
+  fs.renameSync = (from, to) => {
+    if (from.includes('.quartermaster-stage')) {
+      placed++;
+      const walk = d => { if (!safe.has(d)) late.push(`folder ${d}`); for (const e of readdirSync(d, {withFileTypes: true})) e.isDirectory() ? walk(join(d, e.name)) : safe.has(join(d, e.name)) || late.push(`file ${e.name}`); };
+      walk(from);
+      waiting.add(join(to, '..'));
+    }
+    if (to.endsWith('lock.json')) for (const d of waiting) late.push(`written down before ${d}`);
+    return real.renameSync(from, to);
+  };
+  syncBuiltinESMExports();
+  t.after(() => { Object.assign(fs, real); syncBuiltinESMExports(); });
+  board.give('orchard', PACK);
+  board.give('ladder', {'.codex-plugin/plugin.json': '{"name":"ladder","skills":"./skills/"}', 'skills/climb/SKILL.md': skill('climb')}, {id: 2});
+  await c.client.sync();
+  assert.ok(placed >= 4);
+  assert.deepEqual(late, []);
+  const copy = join(c.home, '.codex/plugins/cache/quartermaster/ladder/local/skills/climb/SKILL.md');
+  assert.ok(existsSync(copy) && safe.has(copy), 'also the copy that Codex made');
+});
+
 test('what is not ours is left alone and reported', async t => {
   const board = await fakeBoard(t), c = await computer(board);
   put(c.home, {'.codex/skills/orchard-prune/SKILL.md': 'My own'});
