@@ -139,7 +139,7 @@
 .qm summary { min-height: 36px; padding: 9px 0; color: var(--brand); font-size: 13px; font-weight: 550; line-height: 1.5; cursor: pointer; }
 .qm summary:hover { text-decoration: underline; }
 .qm .qm-answer { margin-top: 4px; padding-top: 14px; border-top: 1px solid var(--row-line, var(--line)); }
-.qm-answer label { margin-left: auto; color: var(--sub); }
+.qm .qm-answer label:has(> input) { margin-left: auto; color: var(--sub); }
 .qm-device h4 .fa { margin-right: 3px; color: var(--brand); }
 .qm .qm-device { padding: 16px 17px 9px; }
 .qm-device > details { margin-top: 10px; border-top: 1px solid var(--row-line, var(--line)); }
