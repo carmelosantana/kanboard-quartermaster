@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.1 — Unreleased
+## 0.1.1 — 2026-12-31
 
 - New pages. **Skills** takes dropped files and folders and shows what is in them before anything is saved. **My skills**
   has your answers on one side and your computers on the other. **Project skills** shows who accepted what.
