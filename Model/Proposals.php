@@ -35,6 +35,17 @@ final class Proposals
         return $this->proposal($this->add($package, $this->app->service->row($package, Input::number($base, 'base', 1)), $title, $files, $leave_out, $note, ''));
     }
 
+    /** Suggests an old version again, for a package that Git owns or that its managers save. */
+    public function again(mixed $package_id, mixed $version): array
+    {
+        $package = $this->app->service->need($package_id);
+        $old = $this->app->service->row($package, Input::number($version, 'version', 1));
+        $contents = $this->app->store->contents($old['tree']);
+        $files = array_map(static fn (string|int $path, array $f): array => ['path' => (string) $path, 'content_base64' => base64_encode($f[0]), 'executable' => $f[1]], array_keys($contents), $contents);
+        $gone = array_values(array_diff(array_column($this->app->store->files($this->app->service->row($package, 0)['tree']), 0), array_column($files, 'path')));
+        return $this->propose($package['id'], $package['head'], 'Version '.$old['number'].' again', $files, $gone);
+    }
+
     /**
      * What someone changed in a copy on a computer. It is always a suggestion, also when its person may save. A computer
      * only knows the files its person took, so it suggests on top of those alone, and its answer is a receipt: nothing in

@@ -4,6 +4,7 @@ namespace Kanboard\Plugin\Quartermaster\Controller;
 
 use InvalidArgumentException;
 use Kanboard\Controller\BaseController;
+use Kanboard\Plugin\Quartermaster\Model\Input;
 use Kanboard\Plugin\Quartermaster\Model\Stale;
 
 /** Everything on the pages that changes something: POST and a token, always. */
@@ -49,14 +50,7 @@ final class QuartermasterSaveController extends BaseController
     {
         $flags = JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR;
         $about = $v['about'] !== '' && mb_check_encoding($v['about'], 'UTF-8') ? preg_replace('/\s+/u', ' ', $v['about']) : throw new InvalidArgumentException('Say when an agent should use this skill.');
-        return "---\nname: ".preg_replace('/[^a-z0-9-]/', '', $v['name'])."\ndescription: ".json_encode($about, $flags)."\n---\n\n".rtrim(self::lines($v['text']))."\n";
-    }
-
-    /** A browser sends CRLF. Files keep the kind of line they had. */
-    private static function lines(string $text, string $like = ''): string
-    {
-        $text = str_replace("\r\n", "\n", $text);
-        return str_contains($like, "\r\n") ? str_replace("\n", "\r\n", $text) : $text;
+        return "---\nname: ".preg_replace('/[^a-z0-9-]/', '', $v['name'])."\ndescription: ".json_encode($about, $flags)."\n---\n\n".rtrim(Input::lines($v['text']))."\n";
     }
 
     /** Looks at a repository on GitHub. Nothing is saved. */
@@ -99,7 +93,7 @@ final class QuartermasterSaveController extends BaseController
         try {
             $this->guarded(function () use ($qm, $path, $was, $base, $text, $draft): void {
                 $old = $was === '' ? '' : (string) $qm->service->file($this->package(), $was, $base)['text'];
-                $file = [['path' => $path, 'content' => self::lines($text, $old), 'executable' => $draft['executable']]];
+                $file = [['path' => $path, 'content' => Input::lines($text, $old), 'executable' => $draft['executable']]];
                 $this->put($file, $was !== '' && $was !== $path ? [$was] : [], $base, $draft['note'], $path);
             });
         } catch (Stale $e) {
@@ -112,6 +106,50 @@ final class QuartermasterSaveController extends BaseController
         } catch (InvalidArgumentException $e) {
             $this->guarded(fn () => $this->filePage($this->package(), $base, $was, ['problem' => $e->getMessage()] + $draft));
         }
+    }
+
+    /** @return array{list<array>, list<string>} what the editor changed: files, and paths that are gone */
+    private function changes(): array
+    {
+        $changes = json_decode($this->raw('changes'), true);
+        if (!is_array($changes)) {
+            throw new InvalidArgumentException('The changes did not arrive whole. Try again.');
+        }
+        return [$this->qm()->service->filled($this->package(), $this->field('base'), $changes['files'] ?? []), Input::paths($changes['leave_out'] ?? [])];
+    }
+
+    /** For the editor: JSON, also when something is wrong, so that the page with the typed text stays where it is. */
+    private function answer(callable $work): void
+    {
+        $this->requirePost();
+        try {
+            $this->response->json($this->guarded($work));
+        } catch (Stale $e) {
+            $by = $this->guarded(fn (): array => $this->qm()->service->version($this->package(), $e->newest));
+            $this->response->json(['problem' => $e->getMessage(), 'stale' => ['base' => $e->base, 'newest' => $e->newest, 'by' => $by['author']]], 409);
+        } catch (InvalidArgumentException $e) {
+            $this->response->json(['problem' => $e->getMessage()], 400);
+        }
+    }
+
+    /** Every change of the editor in one new version, or one suggestion. */
+    public function saveAll(): void
+    {
+        $this->answer(function (): array {
+            [$files, $leaveOut] = $this->changes();
+            [$action, $params] = $this->keep($files, $leaveOut, $this->field('base'), $this->field('note'));
+            return ['to' => $this->helper->url->to('QuartermasterController', $action, ['plugin' => 'Quartermaster'] + $params)];
+        });
+    }
+
+    /** What the changes of the editor would do. Nothing is saved. */
+    public function preview(): void
+    {
+        $this->answer(function (): array {
+            [$files, $leaveOut] = $this->changes();
+            $look = $this->qm()->service->lookOver($this->package(), $this->field('base'), $files, $leaveOut);
+            return ['files' => count($look['files']), 'html' => $this->template->render('Quartermaster:parts/news', ['files' => $look['files'], 'risks' => $look['new_risks']])];
+        });
     }
 
     /** Takes one file out. */
@@ -153,21 +191,27 @@ final class QuartermasterSaveController extends BaseController
         $done === null && $this->to('package', ['package_id' => $this->package()]);
     }
 
-    /** Saves where this person may, else suggests. Goes on to the result. */
+    /** Saves where this person may, else suggests, and goes on to the result. */
     private function put(array $files, array $leaveOut, string $base, string $note, string $path): void
+    {
+        [$action, $params] = $this->keep($files, $leaveOut, $base, $note);
+        $this->to($action, $params + ($action === 'package' && $path !== '' && $leaveOut !== [$path] ? ['path' => $path] : []));
+    }
+
+    /** @return array{string, array} the page with the result */
+    private function keep(array $files, array $leaveOut, string $base, string $note): array
     {
         $qm = $this->qm();
         $package = $qm->service->package($this->package());
         if ($package['owner'] === 'board' && $package['may_edit']) {
-            $saved = $qm->service->save($package['id'], $base, $files, $leaveOut, $note);
-            $this->said($saved);
-            $path !== '' && $leaveOut !== [$path] ? $this->to('file', ['package_id' => $package['id'], 'path' => $path]) : $this->to('package', ['package_id' => $package['id']]);
-            return;
+            $this->said($qm->service->save($package['id'], $base, $files, $leaveOut, $note));
+            return ['package', ['package_id' => $package['id']]];
         }
-        $title = $note !== '' ? mb_strimwidth($note, 0, 120, '…') : ($path === '' ? 'Files from an upload' : 'Change to '.$path);
+        $paths = array_values(array_unique([...array_column($files, 'path'), ...$leaveOut]));
+        $title = $note !== '' ? mb_strimwidth($note, 0, 120, '…') : (count($paths) === 1 && is_string($paths[0]) ? mb_strimwidth('Change to '.$paths[0], 0, 180, '…') : 'Changes to '.count($paths).' files');
         $made = $qm->proposals->propose($package['id'], $base, $title, $files, $leaveOut);
         $this->flash->success(t('Your suggestion is here. The package itself did not change.'));
-        $this->to('proposal', ['proposal_id' => $made['id']]);
+        return ['proposal', ['proposal_id' => $made['id']]];
     }
 
     private function said(array $saved): void
@@ -196,9 +240,18 @@ final class QuartermasterSaveController extends BaseController
     public function restore(): void
     {
         $this->requirePost();
-        $done = $this->change(fn (): array => $this->qm()->service->restore($this->package(), $this->field('version')));
-        $done === null || $this->said($done);
-        $this->back('package', ['package_id' => $this->package()], 'versions');
+        $done = $this->change(function (): array {
+            $qm = $this->qm();
+            $package = $qm->service->package($this->package());
+            if ($package['owner'] === 'board' && $package['may_edit']) {
+                $this->said($qm->service->restore($package['id'], $this->field('version')));
+                return ['package', ['package_id' => $package['id']], 'versions'];
+            }
+            $made = $qm->proposals->again($package['id'], $this->field('version'));
+            $this->flash->success(t('Your suggestion is here. The package itself did not change.'));
+            return ['proposal', ['proposal_id' => $made['id']]];
+        });
+        $done === null ? $this->to('package', ['package_id' => $this->package()], 'versions') : $this->to(...$done);
     }
 
     // Who gets it
@@ -225,22 +278,16 @@ final class QuartermasterSaveController extends BaseController
         $this->requirePost();
         $yes = $this->field('answer') === 'yes';
         $auto = $this->field('auto_shown') === '1' ? $this->field('auto') === '1' : null;
-        $done = $this->change(fn (): array => $this->qm()->people->decideHere($this->package(), $this->field('version'), $this->field('tree'), $yes, $auto), $yes ? t('Your computers get it on their next sync.') : t('Noted. This version is not installed.'));
+        $done = $this->change(fn (): array => $this->qm()->people->decideHere($this->package(), $this->field('version'), $this->field('tree'), $yes, $auto, $this->field('reason')), $yes ? t('Your computers get it on their next sync.') : t('Noted. This version is not installed.'));
         $done === null ? $this->to('decide', ['package_id' => $this->package(), 'version' => (int) $this->field('version')]) : $this->to('waiting');
     }
 
-    /** Several at once. Whether a package updates by itself stays as it is. */
+    /** Plain text only, several at once. Whether a package updates by itself stays as it is. */
     public function accept(): void
     {
         $this->requirePost();
-        $chosen = $this->strings('yes');
-        $this->change(function () use ($chosen): bool {
-            foreach ($chosen as $which => $tree) {
-                [$package, $version] = explode('-', $which.'-');
-                $this->qm()->people->decideHere($package, $version, $tree, true);
-            }
-            return $chosen !== [] ? true : throw new InvalidArgumentException('Choose at least one.');
-        }, count($chosen) === 1 ? t('Your computers get it on their next sync.') : t('Your computers get these %d on their next sync.', count($chosen)));
+        $chosen = array_map(static fn (string|int $which, string $tree): array => [...explode('-', $which.'-', 3), $tree], array_keys($this->strings('yes')), $this->strings('yes'));
+        $this->change(fn (): int => $this->qm()->people->takePlain(array_map(static fn (array $c): array => [$c[0], $c[1], $c[3] ?? ''], $chosen)), count($chosen) === 1 ? t('Your computers get it on their next sync.') : t('Your computers get these %d on their next sync.', count($chosen)));
         $this->to('waiting');
     }
 
@@ -249,7 +296,7 @@ final class QuartermasterSaveController extends BaseController
         $this->requirePost();
         $on = $this->field('on') === '1';
         $this->change(fn (): array => $this->qm()->people->byItselfHere($this->package(), $on), $on ? t('It updates by itself now. Anything new that can run still asks.') : t('You are asked for every version now.'));
-        $this->to('package', ['package_id' => $this->package()], 'mine');
+        $this->back('package', ['package_id' => $this->package()], 'mine');
     }
 
     // Suggestions
@@ -316,14 +363,14 @@ final class QuartermasterSaveController extends BaseController
     {
         $this->requirePost();
         $invite = $this->change(fn (): array => $this->qm()->devices->invite($this->field('name')));
-        $this->computersPage($invite);
+        $this->minePage($invite);
     }
 
     public function rename(): void
     {
         $this->requirePost();
         $this->change(fn (): array => $this->qm()->devices->rename($this->field('device_id'), $this->field('name')), t('Saved.'));
-        $this->to('computers');
+        $this->to('waiting', [], 'computers');
     }
 
     public function letPush(): void
@@ -331,20 +378,20 @@ final class QuartermasterSaveController extends BaseController
         $this->requirePost();
         $on = $this->field('on') === '1';
         $this->change(fn (): array => $this->qm()->devices->mayPush($this->field('device_id'), $on), $on ? t('That computer may send packages from Git now. Each one waits for a release.') : t('That computer sends nothing any more.'));
-        $this->to('computers');
+        $this->to('waiting', [], 'computers');
     }
 
     public function revoke(): void
     {
         $this->requirePost();
         $this->change(fn (): array => $this->qm()->devices->revoke($this->field('device_id')), t('That computer is signed out. What is installed there stays.'));
-        $this->to('computers');
+        $this->to('waiting', [], 'computers');
     }
 
     public function quiet(): void
     {
         $this->requirePost();
         $this->change(fn (): array => $this->qm()->devices->setQuietHours($this->field('hours')), t('Saved.'));
-        $this->to('computers');
+        $this->to('waiting', [], 'computers');
     }
 }

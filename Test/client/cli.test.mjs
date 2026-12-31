@@ -38,7 +38,7 @@ test('what connected a computer is remembered until it leaves', async t => {
   board.token = 'qmd_test';
   await cli(c.vars, 'enrol', board.url, 'GOOD');
   board.down = true;
-  assert.match((await cli(c.vars, 'leave')).out, /could not be told.*My computers/);
+  assert.match((await cli(c.vars, 'leave')).out, /could not be told.*My skills/);
 });
 
 test('the name typed on Kanboard stays, unless one is typed here', async t => {
@@ -82,5 +82,5 @@ test('check sees every copy, whoever made it, and changes nothing', async () => 
 test('the client names the page of Kanboard as Kanboard does', () => {
   const said = ['../../client/quartermaster.mjs', '../../client/lib/client.mjs'].map(f => readFileSync(new URL(f, import.meta.url), 'utf8')).join('\n');
   assert.doesNotMatch(said, /My devices/);
-  assert.match(said, /My computers/);
+  assert.match(said, /My skills/);
 });

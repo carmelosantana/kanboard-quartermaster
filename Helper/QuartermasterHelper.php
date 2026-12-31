@@ -3,20 +3,17 @@
 namespace Kanboard\Plugin\Quartermaster\Helper;
 
 use Kanboard\Core\Base;
+use Kanboard\Plugin\Quartermaster\Model\Devices;
 use Kanboard\Plugin\Quartermaster\Model\Quartermaster;
 use Kanboard\Plugin\Quartermaster\Model\Risks;
 
 /** The small pieces the pages are made of. Everything a skill says goes through e(): it is never markup. */
 final class QuartermasterHelper extends Base
 {
-    private const ICONS = [
-        'ok' => 'M3 8.5l3.2 3L13 4.5', 'clock' => 'M8 2a6 6 0 100 12A6 6 0 008 2zM8 5v3.3l2.2 1.4', 'ask' => 'M2 2.8h12v8.4H8.6L5.4 14v-2.8H2zM5 5.8h6M5 8.2h4', 'edit' => 'M3 13l.8-3.2L11 2.6l2.4 2.4-7.2 7.2zM9.6 4l2.4 2.4',
-        'warn' => 'M8 2.2l6.2 11.2H1.8zM8 6.5v3M8 11.4v.2', 'off' => 'M4 4l8 8M12 4l-8 8', 'none' => 'M4 8h8', 'moon' => 'M12.8 9.6A5.4 5.4 0 016.4 3.2a5.4 5.4 0 106.4 6.4z', 'run' => 'M5 3l7 5-7 5z', 'plus' => 'M8 3v10M3 8h10',
-    ];
-    /** The states, in the words of the API. A state is always a drawing and a word; colour only helps. */
-    private const STATES = [
-        'current' => ['good', 'ok'], 'behind' => ['busy', 'clock'], 'waiting' => ['busy', 'ask'], 'edited' => ['busy', 'edit'], 'conflict' => ['bad', 'warn'], 'declined' => ['dim', 'off'], 'unsupported' => ['dim', 'none'], 'failed' => ['bad', 'warn'], 'unseen' => ['dim', 'moon'],
-        'released' => ['good', 'ok'], 'saved' => ['busy', 'clock'], 'recalled' => ['bad', 'off'], 'open' => ['busy', 'ask'], 'accepted' => ['good', 'ok'], 'merged' => ['good', 'ok'], 'withdrew' => ['dim', 'off'], 'new' => ['busy', 'plus'], 'changed' => ['busy', 'edit'], 'same' => ['good', 'ok'], 'refused' => ['bad', 'off'],
+    /** The states, in the words of the API, and their tone. A state is always a word. Colour only helps. */
+    private const TONES = [
+        'current' => 'success', 'behind' => 'warning', 'waiting' => '', 'edited' => 'warning', 'conflict' => 'error', 'declined' => '', 'unsupported' => '', 'failed' => 'error', 'unseen' => '',
+        'released' => 'success', 'saved' => 'warning', 'recalled' => 'error', 'open' => 'info', 'accepted' => 'success', 'merged' => 'success', 'withdrew' => '', 'new' => 'info', 'changed' => 'warning', 'same' => 'success', 'refused' => 'error',
     ];
     private const AGENTS = ['claude' => 'Claude Code', 'codex' => 'Codex', 'antigravity' => 'Antigravity', 'cursor' => 'Cursor', 'grok' => 'Grok Build', 'muse' => 'Muse Code', 'opencode' => 'OpenCode', 'pi' => 'Pi'];
     /** Bytes of comparison on one page. The rest is a click away. */
@@ -34,22 +31,50 @@ final class QuartermasterHelper extends Base
         return htmlspecialchars($text, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
     }
 
+    /** A drawing beside words, from the font Kanboard brings. It says nothing to a screen reader. */
     public function icon(string $name): string
     {
-        return '<svg class="qm-ic" viewBox="0 0 16 16" aria-hidden="true"><path d="'.self::ICONS[$name].'"/></svg>';
+        return '<i class="fa fa-'.$name.' fa-fw" aria-hidden="true"></i>';
     }
 
-    public function chip(string $state, string $word = ''): string
+    /** $label is markup: a text goes through raw() first. */
+    public function pill(string $label, string $tone = '', string $state = ''): string
     {
-        [$tone, $icon] = self::STATES[$state] ?? ['dim', 'none'];
-        return '<span class="qm-chip" data-tone="'.$tone.'" data-state="'.$this->e($state).'">'.$this->icon($icon).($word !== '' ? $word : $this->word($state)).'</span>';
+        return '<span data-slot="pill"'.($tone === '' ? '' : ' data-tone="'.$tone.'"').($state === '' ? '' : ' data-state="'.$this->e($state).'"').'>'.$label.'</span>';
+    }
+
+    public function state(string $state, string $word = ''): string
+    {
+        return $this->pill($word !== '' ? $word : $this->word($state), self::TONES[$state] ?? '', $state);
+    }
+
+    /** Who owns a package. */
+    public function owner(string $owner): string
+    {
+        return '<span class="qm-source">'.$this->icon($owner === 'git' ? 'code-fork' : 'columns').' '.($owner === 'git' ? t('Git') : t('Board')).'</span>';
+    }
+
+    /** "Released v3", or what stands above it. */
+    public function latest(array $p): string
+    {
+        return match (true) {
+            $p['head'] === 0 => $this->pill(t('Empty')),
+            $p['head'] > $p['released'] => $this->pill(t('Draft v%d', $p['head']), 'warning', 'saved'),
+            default => $this->pill(t('Released v%d', $p['released']), 'success', 'released'),
+        };
+    }
+
+    /** "1 file" or "3 files": the words are given untranslated. */
+    public function count(int $n, string $one, string $many): string
+    {
+        return $n === 1 ? t($one) : t($many, $n);
     }
 
     public function word(string $state): string
     {
         return match ($state) {
             'current' => t('current'), 'behind' => t('behind'), 'waiting' => t('waiting'), 'edited' => t('edited'), 'conflict' => t('conflict'), 'declined' => t('declined'), 'unsupported' => t('unsupported'), 'failed' => t('failed'), 'unseen' => t('unseen'),
-            'released' => t('released'), 'saved' => t('not released'), 'recalled' => t('taken back'), 'open' => t('open'), 'accepted' => t('taken over'), 'merged' => t('arrived'), 'withdrew' => t('withdrawn'), 'new' => t('new'), 'changed' => t('changed'), 'same' => t('no change'), 'refused' => t('not usable'),
+            'released' => t('released'), 'saved' => t('draft'), 'recalled' => t('taken back'), 'open' => t('open'), 'accepted' => t('accepted'), 'merged' => t('arrived'), 'withdrew' => t('withdrawn'), 'new' => t('new'), 'changed' => t('changed'), 'same' => t('no change'), 'refused' => t('not usable'),
             default => $this->e($state),
         };
     }
@@ -58,8 +83,17 @@ final class QuartermasterHelper extends Base
     public function means(string $state): string
     {
         return match ($state) {
-            'behind' => t('The next sync brings it.'), 'waiting' => t('A newer version needs your yes.'), 'edited' => t('Someone changed it on this computer.'), 'conflict' => t('It was changed on this computer, and there is a newer version.'), 'declined' => t('You said no to the newest version.'),
-            'unsupported' => t('An agent there cannot take all of it.'), 'failed' => t('The last try did not work.'), 'unseen' => t('This computer has been quiet too long to say.'), default => '',
+            'behind' => t('The next sync brings it.'), 'waiting' => t('A newer version needs your answer.'), 'edited' => t('This copy has local changes.'), 'conflict' => t('Both the local copy and the release changed.'), 'declined' => t('You declined the newest version.'),
+            'unsupported' => t('This agent cannot take all of it.'), 'failed' => t('The last try did not work.'), 'unseen' => t('This computer has been quiet too long to say.'), default => t('No action needed.'),
+        };
+    }
+
+    /** What to do about it. */
+    public function next(string $state): string
+    {
+        return match ($state) {
+            'conflict' => t('Check both copies'), 'edited' => t('Review local edits'), 'failed' => t('See what went wrong'), 'unseen' => t('Start it to refresh this list'), 'behind' => t('Waiting for the next sync'),
+            'unsupported' => t('Check agent support'), 'waiting' => t('Review what waits'), 'declined' => t('See previous answers'), default => t('No action needed'),
         };
     }
 
@@ -90,7 +124,8 @@ final class QuartermasterHelper extends Base
         $full = $this->helper->dt->datetime($at);
         $text = match (true) {
             $seconds < 60 => t('just now'), $minutes < 60 => t('%d min ago', $minutes),
-            $minutes < 720 => intdiv($minutes, 60) === 1 ? t('1 hour ago') : t('%d hours ago', intdiv($minutes, 60)),
+            $minutes < 1440 => t('%d h ago', intdiv($minutes, 60)),
+            $minutes < 1440 * 31 => intdiv($minutes, 1440) === 1 ? t('1 day ago') : t('%d days ago', intdiv($minutes, 1440)),
             default => $this->e($full),
         };
         return '<time datetime="'.gmdate('Y-m-d\TH:i:s\Z', $at).'" title="'.$this->e($full).'">'.$text.'</time>';
@@ -127,11 +162,56 @@ final class QuartermasterHelper extends Base
         return $this->form($action, $hidden, 'class="qm-inline"').'<button type="submit" class="'.$class.'"'.($title === '' ? '' : ' aria-label="'.$this->e($title).'"').'>'.$label.'</button></form>';
     }
 
-    public function kind(string $kind): string
+    /**
+     * Opens a dialog of the page itself. A link to #$id shows it, with the script as a real dialog and without it by :target.
+     * $title is markup.
+     */
+    public function dialog(string $id, string $title): string
+    {
+        return '<dialog class="qm-dialog" id="'.$id.'" aria-labelledby="'.$id.'-title"><div class="qm-row"><h3 id="'.$id.'-title">'.$title.'</h3>'.$this->close($this->icon('times'), 'btn qm-text', t('Close')).'</div>';
+    }
+
+    /** Closes the dialog it is in. */
+    public function close(string $label, string $class = 'btn', string $title = ''): string
+    {
+        return '<a href="#qm-top" class="'.$class.'" data-qm-close role="button"'.($title === '' ? '' : ' aria-label="'.$this->e($title).'"').'>'.$label.'</a>';
+    }
+
+    /** A link to a page that the script shows in a dialog, so that nobody loses their place. */
+    public function look(string $label, string $action, array $params, string $class = 'btn', string $title = ''): string
+    {
+        return '<a href="'.$this->href($action, $params).'" class="'.$class.'" data-qm-view'.($title === '' ? '' : ' aria-label="'.$this->e($title).'"').'>'.$label.'</a>';
+    }
+
+    /**
+     * This person's computers, the one that needs most first: each with a state, a word for it, and its agents.
+     *
+     * @param list<array> $devices from Devices::mine()
+     */
+    public function computers(array $devices): array
+    {
+        foreach ($devices as &$d) {
+            $d['by_agent'] = Devices::byAgent($d);
+            $worst = $d['by_agent'][0]['state'] ?? 'current';
+            [$d['state'], $d['word']] = match (true) {
+                $d['unseen'] => ['unseen', ''],
+                $d['seen_at'] === 0 => ['behind', t('never asked yet')],
+                $d['in_step'] => ['current', ''],
+                default => [$worst === 'current' ? 'behind' : $worst, ''],
+            };
+        }
+        unset($d);
+        usort($devices, static fn (array $a, array $b): int => Devices::worse($a['state'], $b['state']));
+        return $devices;
+    }
+
+    /** @return array{string, string, string} an icon, a name, and what it means where the name does not say it */
+    public function kind(string $kind): array
     {
         return match ($kind) {
-            'program' => t('A program'), 'hook' => t('A hook: it runs by itself'), 'server' => t('A server an agent starts'), 'tools' => t('Allows an agent to use tools'), 'command' => t('Runs a command when the skill loads'), 'setting' => t('A setting'), 'file' => t('A file that something in it can start or read'),
-            'shell' => t('Tells an agent to run'), 'address' => t('Names an address'), 'secret' => t('Names a file with secrets'), 'folder' => t('Names a folder outside the project'), default => $this->e($kind),
+            'program' => ['terminal', t('Program'), ''], 'hook' => ['plug', t('Hook'), t('It runs by itself')], 'server' => ['server', t('Server'), t('An agent starts it')], 'tools' => ['key', t('Permissions'), t('Tools it allows')],
+            'command' => ['bolt', t('Command'), t('It runs when the skill loads')], 'setting' => ['sliders', t('Setting'), ''], 'file' => ['file-o', t('File'), t('Something in it can start or read it')],
+            'shell' => ['terminal', t('Told to run'), ''], 'address' => ['globe', t('Web address'), ''], 'secret' => ['key', t('Secret file'), ''], 'folder' => ['folder-o', t('Folder'), t('Outside the project')], default => ['file-o', $this->e($kind), ''],
         };
     }
 
@@ -170,6 +250,28 @@ final class QuartermasterHelper extends Base
             $html .= $tag !== '' ? "<$tag>$text</$tag>" : (str_starts_with($line, '@@') ? '<i>'.$text.'</i>' : '<span>'.($text === '' ? ' ' : $text).'</span>');
         }
         return '<pre class="qm-patch" tabindex="0">'.$html.'</pre>';
+    }
+
+    /**
+     * Files by folder, for a tree: a folder is an array, a file is its row.
+     *
+     * @param list<array> $files with path
+     */
+    public function tree(array $files): array
+    {
+        $tree = [];
+        foreach ($files as $file) {
+            $at = &$tree;
+            $parts = explode('/', $file['path']);
+            $name = array_pop($parts);
+            foreach ($parts as $part) {
+                $at[$part.'/'] ??= [];
+                $at = &$at[$part.'/'];
+            }
+            $at[$name] = $file;
+            unset($at);
+        }
+        return $tree;
     }
 
     /** Which files are shown at once: a page with every line of a large package is of no use to anyone. */

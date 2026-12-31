@@ -42,6 +42,7 @@ final class Plugin extends Base
         $this->hook->on('template:header:dropdown', ['template' => 'Quartermaster:parts/dropdown']);
         $this->hook->on('template:project:sidebar', ['template' => 'Quartermaster:parts/project-link']);
         $this->hook->on('template:project:dropdown', ['template' => 'Quartermaster:parts/project-link']);
+        $this->hook->on('template:dashboard:sidebar', ['template' => 'Quartermaster:parts/dashboard-link']);
         $this->hook->on('template:dashboard:show:before-filter-box', ['template' => 'Quartermaster:parts/dashboard']);
         $this->hook->on('kit:apps', fn (): array => [[
             'id' => 'quartermaster.skills', 'label' => t('Skills'), 'icon' => 'graduation-cap', 'keywords' => ['skills', 'agents', 'packages', 'computers'],
@@ -55,7 +56,9 @@ final class Plugin extends Base
     {
         $controller = strtolower((string) $this->router->getController());
         if (strcasecmp((string) $this->router->getPlugin(), 'Quartermaster') === 0) {
-            $this->hook->on('template:layout:js', ['template' => 'plugins/Quartermaster/Assets/js/quartermaster.js']);
+            foreach (['draft', 'quartermaster', 'editor'] as $script) {
+                $this->hook->on('template:layout:js', ['template' => "plugins/Quartermaster/Assets/js/$script.js"]);
+            }
         } elseif ($controller !== 'dashboardcontroller') {
             return;
         }

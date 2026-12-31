@@ -51,7 +51,7 @@ final class Service
         $user = $this->app->access->user();
         $project = $project_id === null || $project_id === '' ? null : Input::number($project_id, 'project_id');
         $search = mb_strtolower(Input::text($search, 'search', 200));
-        $rows = $this->app->db->all('SELECT p.*, t.skills, t.size FROM qm_packages p LEFT JOIN qm_versions v ON v.package_id = p.id AND v.number = p.head LEFT JOIN qm_trees t ON t.hash = v.tree ORDER BY p.name');
+        $rows = $this->app->db->all('SELECT p.*, t.skills, t.size, v.author, v.by_agent, v.created_at AS saved_at, (SELECT COUNT(*) FROM qm_proposals r WHERE r.package_id = p.id AND r.state = \'open\') AS proposals FROM qm_packages p LEFT JOIN qm_versions v ON v.package_id = p.id AND v.number = p.head LEFT JOIN qm_trees t ON t.hash = v.tree ORDER BY p.name');
         $sees = [];
         $out = [];
         foreach ($rows as $row) {
@@ -60,7 +60,8 @@ final class Service
                 || ($search !== '' && !str_contains(mb_strtolower($row['name'].' '.$row['about'].' '.$row['skills']), $search))) {
                 continue;
             }
-            $out[] = $this->view($row) + ['skills' => array_column(json_decode($row['skills'] ?? '[]', true), 'name'), 'size' => (int) $row['size']];
+            $out[] = $this->view($row) + ['skills' => array_column(json_decode($row['skills'] ?? '[]', true), 'name'), 'size' => (int) $row['size'],
+                'saved_by' => $this->username((int) $row['author']), 'by_agent' => (bool) $row['by_agent'], 'saved_at' => (int) $row['saved_at'], 'proposals' => (int) $row['proposals']];
         }
         return ['packages' => $out, 'may_add' => $this->app->access->mayAdd($user, (int) $project)];
     }
@@ -173,6 +174,44 @@ final class Service
         }
         usort($files, static fn (array $x, array $y): int => strcmp($x['path'], $y['path']));
         return ['files' => $files, 'new_risks' => Risks::fresh($store->risks($new), $old === null ? [] : $store->risks($old))];
+    }
+
+    /**
+     * What a draft would change, before anything is saved: the files line by line, and what in it is new and can run.
+     *
+     * @return array{files: list<array>, new_risks: list<array>}
+     */
+    public function lookOver(mixed $package_id, mixed $base, mixed $files = [], mixed $leave_out = []): array
+    {
+        $package = $this->need($package_id);
+        $row = $this->row($package, $base);
+        $new = $this->changed($package, (int) $row['number'], Input::files($files), Input::paths($leave_out));
+        return ['files' => $this->compareContents($this->app->store->contents($row['tree']), $new), 'new_risks' => Risks::fresh(Risks::of($new), $this->app->store->risks($row['tree']))];
+    }
+
+    /**
+     * Files as the editor sends them. from names the file of that version it was: what the editor does not say, its
+     * contents and whether it may run, comes from there, and its lines end the way they did.
+     *
+     * @return list<array> files in the form save() and propose() take
+     */
+    public function filled(mixed $package_id, mixed $base, mixed $files): array
+    {
+        $row = $this->row($this->need($package_id), $base);
+        $contents = null;
+        $out = [];
+        foreach (is_array($files) ? $files : throw new InvalidArgumentException('files must be a list.') as $file) {
+            if (is_array($file) && isset($file['from'])) {
+                $contents ??= $this->app->store->contents($row['tree']);
+                [$bytes, $executable] = $contents[is_string($file['from']) ? $file['from'] : ''] ?? throw new InvalidArgumentException('There is no such file in this version.');
+                $file += is_string($file['content'] ?? null) ? [] : ['content_base64' => base64_encode($bytes)];
+                isset($file['content_base64']) || $file['content'] = Input::lines($file['content'], $bytes);
+                $file += ['executable' => $executable];
+                unset($file['from']);
+            }
+            $out[] = $file;
+        }
+        return $out;
     }
 
     /** The same comparison for files that are not stored. @return list<array> */

@@ -7,6 +7,7 @@ use JsonRPC\Exception\AccessDeniedException;
 use Kanboard\Core\Controller\AccessForbiddenException;
 use Kanboard\Plugin\Quartermaster\Model\Archive;
 use Kanboard\Plugin\Quartermaster\Model\Quartermaster;
+use Kanboard\Plugin\Quartermaster\Model\Tree;
 
 /** What the pages share. Every rule about who may do what is in the models, which every action goes through. */
 trait PageTrait
@@ -72,11 +73,17 @@ trait PageTrait
         return $result ?? true;
     }
 
-    private function page(string $page, string $title, array $params = [], string $tab = ''): void
+    private function page(string $page, string $title, array $params = []): void
+    {
+        $this->response->html($this->helper->layout->app('Quartermaster:'.$page, $this->common($page, $title) + $params));
+    }
+
+    /** What the top of every page needs. */
+    private function common(string $page, string $title): array
     {
         $qm = $this->qm();
         $user = $qm->access->id();
-        $this->response->html($this->helper->layout->app('Quartermaster:'.$page, ['title' => $title, 'page' => $page, 'tab' => $tab, 'waits' => $user > 0 ? $qm->people->waits($user) : 0] + $params));
+        return ['title' => $title, 'page' => $page, 'waits' => $user > 0 ? $qm->people->waits($user) : 0, 'projects' => $user > 0 ? $qm->access->projects($user) : []];
     }
 
     private function to(string $action, array $params = [], string $anchor = ''): void
@@ -99,15 +106,18 @@ trait PageTrait
     /** Adding skills, also with what GitHub has or with what could not be used. */
     private function addPage(array $params = []): void
     {
-        $this->page('add', t('Add skills'), $params + ['places' => $this->places(), 'found' => null, 'address' => '', 'ref' => '', 'values' => []], 'index');
+        $this->page('add', t('Add skills'), $params + ['places' => $this->places(), 'found' => null, 'address' => '', 'ref' => '', 'values' => []]);
     }
 
-    /** My computers, with the code of a new computer when there is one: it is shown once. */
-    private function computersPage(?array $invite = null): void
+    /** My skills: what waits for an answer, and my computers. A new computer's code is shown here once. */
+    private function minePage(?array $invite = null): void
     {
         $qm = $this->qm();
         $user = $qm->access->user();
-        $this->page('computers', t('My computers'), $qm->devices->mine() + ['invite' => $invite, 'agent' => $qm->access->isAgent($user), 'admin' => $qm->access->admin($user), 'base' => $qm->base()], 'computers');
+        $this->response->html($this->helper->layout->dashboard('Quartermaster:waiting', $this->common('waiting', t('My skills')) + $qm->devices->mine() + [
+            'user' => $this->userModel->getById($user), 'agent' => $qm->access->isAgent($user), 'admin' => $qm->access->admin($user), 'base' => $qm->base(), 'invite' => $invite,
+            'packages' => $qm->people->waitingFor($user), 'answered' => $qm->people->answered($user), 'releases' => $qm->service->toRelease()['versions'], 'proposals' => $qm->proposals->toAnswer()['proposals'],
+        ]));
     }
 
     /**
@@ -128,7 +138,18 @@ trait PageTrait
         $this->page('file', $path === '' ? t('New file') : $path, [
             'package' => $package, 'version' => $version, 'file' => $file, 'draft' => $draft,
             'saves' => $package['owner'] === 'board' && $package['may_edit'],
-        ], 'index');
+        ]);
+    }
+
+    /** The largest upload this server takes, in bytes: a package can be 10 MB, and PHP often takes less. */
+    private function most(): int
+    {
+        $bytes = static function (string $name): int {
+            $said = trim((string) ini_get($name));
+            $number = (int) $said * (['k' => 1024, 'm' => 1024 ** 2, 'g' => 1024 ** 3][strtolower(substr($said, -1))] ?? 1);
+            return $number > 0 ? $number : PHP_INT_MAX;
+        };
+        return min(Tree::SIZE_MAX, $bytes('upload_max_filesize'), $bytes('post_max_size'));
     }
 
     /** What an upload brought, in the form the API takes. @return list<array{path: string, content_base64: string, executable: ?bool}> */

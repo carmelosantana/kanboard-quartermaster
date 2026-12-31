@@ -64,7 +64,7 @@ test('an older checkout does not take the board back', async () => {
 test('a computer that may not send says so once', async () => {
   const at = repo({'.claude-plugin/marketplace.json': JSON.stringify({plugins: ['a', 'b'].map(name => ({name, source: `./${name}`}))}), 'a/skills/x/SKILL.md': skill('x'), 'b/skills/y/SKILL.md': skill('y')});
   let asked = 0;
-  await assert.rejects(push(env, {ask: async () => { asked++; throw new Refused('Allow it under My computers.', 403, 'may_push'); }}, at), /My computers/);
+  await assert.rejects(push(env, {ask: async () => { asked++; throw new Refused('Allow it under My skills.', 403, 'may_push'); }}, at), /My skills/);
   assert.equal(asked, 1);
 });
 

@@ -3,7 +3,7 @@
 import {realpathSync} from 'node:fs';
 import {join} from 'node:path';
 
-const PLACES = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/home/linuxbrew/.linuxbrew/bin'];
+const PLACES = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin'];
 const real = path => { try { return realpathSync(path); } catch { return ''; } };
 const sh = text => `'${text.replaceAll("'", `'\\''`)}'`;
 

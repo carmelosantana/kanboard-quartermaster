@@ -390,6 +390,100 @@ final class PeopleTest extends QuartermasterTestCase
         }
     }
 
+    public function testANoCanSayWhy(): void
+    {
+        $id = $this->released();
+        $this->qm->people->assign($id, 'all');
+        $tree = $this->s->version($id, 1)['tree'];
+        $this->as($this->tom);
+        $this->refused(fn () => $this->qm->people->decide($id, 1, $tree, false, str_repeat('x', 301)), 'reason');
+        $this->qm->people->decide($id, 1, $tree, false, "  Too long\nfor me ");
+        $answer = $this->qm->people->answered($this->tom)[0];
+        $this->assertSame([$id, 'apples', 1, $tree, 'no', "Too long\nfor me", $this->now, false], [$answer['package_id'], $answer['name'], $answer['version'], $answer['tree'], $answer['decision'], $answer['reason'], $answer['at'], $answer['by_itself']]);
+        $this->as($this->mia);
+        $this->denied(fn () => $this->qm->devices->overview($id));
+        $this->as($this->root);
+        $people = array_column($this->qm->devices->overview($id)['people'], null, 'username');
+        $this->assertSame(['declined', "Too long\nfor me"], [$people['tom']['decision'], $people['tom']['reason']], 'those who manage the package read it');
+        $this->assertSame('', $people['mia']['reason']);
+        $this->as($this->tom);
+        $this->qm->people->decide($id, 1, $tree, true, 'A yes needs none');
+        $this->assertSame(['yes', ''], [$this->qm->people->answered($this->tom)[0]['decision'], $this->qm->people->answered($this->tom)[0]['reason']]);
+    }
+
+    public function testEarlierAnswersAreThoseForWhatIsOfferedNow(): void
+    {
+        [$a, $b, $c] = [$this->released('apples'), $this->released('pears'), $this->released('plums')];
+        foreach ([$a, $b, $c] as $p) {
+            $this->qm->people->assign($p, 'all');
+        }
+        $this->yes($this->tom, $a, true);
+        $this->as($this->root)->save($a, 1, ['a.md' => 'More words']);
+        $this->s->release($a, 2);
+        $this->yes($this->tom, $b);
+        $this->as($this->root)->save($b, 1, ['a.md' => 'More words']);
+        $this->s->release($b, 2);
+        $this->as($this->tom);
+        $this->assertSame([['apples', 2, 'yes', true]], array_map(static fn (array $r): array => [$r['name'], $r['version'], $r['decision'], $r['by_itself']], $this->qm->people->answered($this->tom)), 'what came by itself counts, what waits does not');
+        $this->assertSame(['pears', 'plums'], array_column($this->qm->people->waitingFor($this->tom), 'name'));
+    }
+
+    /** One button for several is only for words: nothing in them runs, nothing is new, and they are from where the last ones were. */
+    public function testOnlyPlainTextIsTakenWithOneButton(): void
+    {
+        $ids = [];
+        foreach (['words' => 'Cut the dead wood first.', 'link' => 'Read https://trees.example.org first.'] as $name => $text) {
+            $ids[$name] = $this->released($name, 0, ["skills/$name/SKILL.md" => self::skill($name, $text)]);
+        }
+        $ids['tool'] = $this->released('tool', 0, ['skills/tool/SKILL.md' => self::skill('tool'), 'run.sh' => 'echo']);
+        foreach ($ids as $id) {
+            $this->qm->people->assign($id, 'all');
+        }
+        $this->as($this->tom);
+        $waits = array_column($this->qm->people->waitingFor($this->tom), null, 'name');
+        $this->assertSame(['link' => false, 'tool' => false, 'words' => true], array_map(static fn (array $w): bool => $w['plain'], $waits));
+        $of = static fn (string ...$names): array => array_map(static fn (string $n): array => [$waits[$n]['package_id'], $waits[$n]['version'], $waits[$n]['tree']], $names);
+        foreach (['link', 'tool'] as $name) {
+            $this->refused(fn () => $this->qm->people->takePlain($of('words', $name)), $name);
+        }
+        $this->refused(fn () => $this->qm->people->takePlain([[$ids['words'], 1, str_repeat('0', 64)]]), 'changed');
+        $this->refused(fn () => $this->qm->people->takePlain([]), 'Nothing');
+        $this->assertCount(3, $this->qm->people->waitingFor($this->tom), 'all or none');
+        $this->assertSame(1, $this->qm->people->takePlain($of('words')));
+        $this->yes($this->tom, $ids['tool']);
+        $this->as($this->root)->save($ids['tool'], 1, ['a.md' => 'Words']);
+        $this->s->release($ids['tool'], 2);
+        $this->as($this->tom);
+        $this->assertFalse(array_column($this->qm->people->waitingFor($this->tom), null, 'name')['tool']['plain'], 'something in it runs, even if that is not new');
+        $this->as($this->bot);
+        $this->denied(fn () => $this->qm->people->takePlain($of('words')));
+    }
+
+    public function testAProjectListsItsPeopleOnlyForThoseWhoManageThePackage(): void
+    {
+        $own = $this->released('own', $this->orchard, []);
+        $site = $this->released('site');
+        $wide = $this->released('wide');
+        $this->qm->people->assign($own, 'project', $this->orchard);
+        $this->qm->people->assign($own, 'user', $this->tom, 1, true);
+        $this->qm->people->assign($site, 'project', $this->orchard);
+        $this->qm->people->assign($wide, 'all');
+        $this->yes($this->tom, $own);
+        $page = fn (int $who): array => [$this->as($who), $this->qm->people->projectPackages($this->orchard)][1];
+        $mia = $page($this->mia);
+        $this->assertSame(['own', 'site'], array_column($mia['packages'], 'name'));
+        $this->assertSame([['name' => 'mia', 'decision' => 'waiting', 'version' => 1], ['name' => 'tom', 'decision' => 'accepted', 'version' => 1], ['name' => 'vera', 'decision' => 'waiting', 'version' => 1]], $mia['packages'][0]['people'], 'no agent answers');
+        $this->assertNull($mia['packages'][1]['people'], 'a package of the whole Kanboard is not hers to manage');
+        $this->assertSame([['own', 'tom', 1, true]], array_map(static fn (array $r): array => [$r['name'], $r['to'], $r['pinned'], $r['required']], $mia['personal']));
+        $this->assertSame([['wide', null]], array_map(static fn (array $r): array => [$r['name'], $r['people']], $mia['shared']));
+        $tom = $page($this->tom);
+        $this->assertSame([null, null], array_column($tom['packages'], 'people'));
+        $this->assertSame(['own'], array_column($tom['personal'], 'name'), 'his own');
+        $this->assertSame([], $page($this->vera)['personal']);
+        $root = $page($this->root);
+        $this->assertSame([['mia', 'waiting'], ['tom', 'waiting'], ['vera', 'waiting']], array_map(static fn (array $r): array => [$r['name'], $r['decision']], $root['shared'][0]['people']));
+    }
+
     public function testBeigeCodeIsToldThatThisAccountCanUseSkills(): void
     {
         // The form ModMenu's getMyAddons accepts: scope is account or project.

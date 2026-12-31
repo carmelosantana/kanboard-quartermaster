@@ -14,7 +14,7 @@ if (!existsSync(join(source, '.git'))) { await git(source, 'init', '-q', '-b', '
 const sender = new Computer('sender', []);
 await sender.enrol('admin');
 const no = await sender.qm('push', source);
-check('a computer sends nothing before its person allows it', no.code === 2 && /My computers/.test(no.err), no.err.trim());
+check('a computer sends nothing before its person allows it', no.code === 2 && /My skills/.test(no.err), no.err.trim());
 await qm('admin', 'set*DevicePush', {device_id: (await qm('admin', 'get*Devices')).devices[0].device_id, on: true});
 let t = Date.now();
 const pushed = await sender.json('push', source);

@@ -165,8 +165,57 @@ final class Devices
             'package_id' => $entry['package_id'], 'project_id' => $entry['project_id'], 'project' => $entry['project'], 'name' => $entry['name'], 'state' => $state,
             'attention' => array_values(array_filter($places, static fn (array $p): bool => ($p['state'] ?? 'current') !== 'current')),
             'version' => $have === '' ? 0 : (int) $this->app->db->value('SELECT MAX(number) FROM qm_versions WHERE package_id = ? AND tree = ?', [$entry['package_id'], $have]),
-            'wanted' => $entry['install']['version'] ?? 0, 'offered' => $entry['offered']['version'] ?? 0, 'note' => $report['note'] ?? '', 'places' => $places, 'at' => (int) ($report['at'] ?? 0),
+            'wanted' => $entry['install']['version'] ?? 0, 'offered' => $entry['offered']['version'] ?? 0, 'note' => $report['note'] ?? '', 'agents' => $entry['agents'] ?? ['only' => [], 'not' => []], 'places' => $places, 'at' => (int) ($report['at'] ?? 0),
         ];
+    }
+
+    /** The states, worst first. */
+    private const WORST = ['conflict', 'failed', 'edited', 'unseen', 'behind', 'unsupported', 'waiting', 'declined', 'current'];
+
+    public static function worse(string $a, string $b): int
+    {
+        return array_search($a, self::WORST, true) <=> array_search($b, self::WORST, true);
+    }
+
+    /**
+     * One computer of mine(), read agent by agent, the worst first. Each row is one package in one place.
+     *
+     * @return list<array{agent: string, state: string, rows: list<array>}>
+     */
+    public static function byAgent(array $device): array
+    {
+        $agents = array_fill_keys(array_column($device['agents'], 'agent'), []);
+        foreach ($device['packages'] as $p) {
+            $places = array_filter($p['places'], static fn (array $place): bool => ($place['agent'] ?? '') !== '');
+            $rows = [];
+            foreach ($places as $place) {
+                // What is wrong in one place is said there alone. What concerns the version is said of every place.
+                $own = $place['state'] ?? 'current';
+                $state = match (true) {
+                    $p['state'] === 'unseen' => 'unseen',
+                    $own === 'edited' && $p['state'] === 'conflict' => 'conflict',
+                    in_array($p['state'], ['edited', 'conflict', 'failed', 'unsupported'], true) && $p['attention'] !== [] => $own === 'current' && $p['version'] !== $p['wanted'] ? 'behind' : $own,
+                    default => self::worse($own, $p['state']) < 0 ? $own : $p['state'],
+                };
+                $rows[] = [$place['agent'], $state, $place['note'] ?? '', $place['folder'] ?? ''];
+            }
+            // Nothing is on this computer yet, so it is said of every agent the package is for.
+            foreach ($places === [] ? array_keys($agents) : [] as $agent) {
+                if (!in_array($agent, $p['agents']['not'], true) && ($p['agents']['only'] === [] || in_array($agent, $p['agents']['only'], true))) {
+                    $rows[] = [$agent, $p['state'], $p['note'], ''];
+                }
+            }
+            foreach ($rows as [$agent, $state, $note, $folder]) {
+                $agents[$agent][] = ['state' => $state, 'note' => $note, 'folder' => $folder] + array_intersect_key($p, array_flip(['package_id', 'name', 'project', 'version', 'wanted', 'offered']));
+            }
+        }
+        $out = [];
+        foreach ($agents as $agent => $rows) {
+            usort($rows, static fn (array $a, array $b): int => self::worse($a['state'], $b['state']));
+            $out[] = ['agent' => (string) $agent, 'state' => $rows[0]['state'] ?? 'current', 'rows' => $rows];
+        }
+        usort($out, static fn (array $a, array $b): int => self::worse($a['state'], $b['state']));
+        return $out;
     }
 
     public function quietHours(): int
@@ -211,7 +260,8 @@ final class Devices
                 $devices[] = ['name' => $d['name'], 'state' => $state['state'], 'version' => $state['version'], 'seen_at' => (int) $d['seen_at']];
             }
             $decision = $entries[0]['decision'];
-            $people[] = ['user_id' => (int) $user, 'username' => $this->app->service->username((int) $user), 'name' => $name, 'decision' => $decision === '' ? 'waiting' : ($decision === 'yes' ? 'accepted' : 'declined'), 'has' => $entries[0]['install']['version'] ?? 0, 'offered' => $entries[0]['offered']['version'] ?? 0, 'devices' => $devices];
+            $people[] = ['user_id' => (int) $user, 'username' => $this->app->service->username((int) $user), 'name' => $name, 'decision' => $decision === '' ? 'waiting' : ($decision === 'yes' ? 'accepted' : 'declined'), 'has' => $entries[0]['install']['version'] ?? 0, 'offered' => $entries[0]['offered']['version'] ?? 0,
+                'reason' => $decision === 'no' ? $this->app->people->reason((int) $user, $id, $entries[0]['offered']['tree']) : '', 'devices' => $devices];
         }
         return ['people' => $people];
     }

@@ -88,7 +88,7 @@ final class Tools
             'give' => static fn (array $a): array => $people->assign($a['package_id'], $a['scope'], $a['target'] ?? 0, $a['version'] ?? 0, $a['required'] ?? false),
             'withdraw' => static fn (array $a): array => $people->unassign($a['assignment_id']),
             'waitingForYou' => static fn (): array => $people->waiting(),
-            'answer' => static fn (array $a): array => $people->decide($a['package_id'], $a['version'], $a['tree'], $a['accept']),
+            'answer' => static fn (array $a): array => $people->decide($a['package_id'], $a['version'], $a['tree'], $a['accept'], $a['reason'] ?? ''),
             'devices' => static fn (): array => $devices->mine(),
             'rename' => static fn (array $a): array => $devices->rename($a['device_id'], $a['name']),
             'letPush' => static fn (array $a): array => $devices->mayPush($a['device_id'], $a['on']),

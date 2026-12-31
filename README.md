@@ -23,8 +23,8 @@ Application settings, because computers and links use it. These are optional:
 
 ## Connect a computer
 
-It needs Node 20 or later and nothing else. Open **My computers**, choose **Connect a computer**, and run the two lines
-it shows. The code works once, for ten minutes. The client puts itself in `~/.local/share/quartermaster` and adds the
+It needs Node 20 or later and nothing else. Open **My skills**, choose **Connect** under Computers, and run the two
+lines it shows. The code works once, for ten minutes. The client puts itself in `~/.local/share/quartermaster` and adds the
 command `quartermaster` to `~/.local/bin`. Then:
 
 ```sh
@@ -40,7 +40,7 @@ quartermaster timer on    # and every 15 minutes from now on (systemd or launchd
 | `restore` | Puts back a copy you edited. Yours is kept in `~/.local/share/quartermaster/kept` |
 | `propose` | Sends what you changed in a copy to Kanboard |
 | `link 12 ~/src/app` | Says where project 12 lies here. Its skills go into that folder and nowhere else |
-| `push ~/src/skills` | Sends the packages of a checkout, at its newest commit. Allow it for this computer first, under **My computers** |
+| `push ~/src/skills` | Sends the packages of a checkout, at its newest commit. Allow it for this computer first, under **My skills** |
 | `takeover` | Lists what the old installer put in the way, and takes it over with `--apply` |
 | `confirm on` | Every new version also waits for a word on this computer |
 | `leave --clear` | Disconnects and removes what it installed. Copies you edited are kept in the same folder as with `restore` |

@@ -89,6 +89,13 @@ final class Input
         return strlen($text) > (int) ($most * 1.4) + 16 ? null : base64_decode($text, true);
     }
 
+    /** A browser sends a text with CRLF or LF, whatever the file had. Files keep the kind of line they had. */
+    public static function lines(string $text, string $like = ''): string
+    {
+        $text = str_replace("\r\n", "\n", $text);
+        return str_contains($like, "\r\n") ? str_replace("\n", "\r\n", $text) : $text;
+    }
+
     /** @return list<string> */
     public static function paths(mixed $paths): array
     {

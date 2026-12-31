@@ -9,7 +9,7 @@ import {timer} from './lib/timer.mjs';
 const HELP = `quartermaster ${VERSION}: keeps the skills of your agents in step with your Kanboard
 
   check [--against <marketplace folder>]   list every skill of every agent here; changes nothing
-  enrol <address> <code> [--name <name>]   connect this computer, with a code from "My computers"
+  enrol <address> <code> [--name <name>]   connect this computer, with a code from "My skills"
   status                                   what is installed here and what waits
   sync                                     bring this computer in step now
   run [--every <seconds>]                  the same again and again, until you stop it
@@ -72,7 +72,7 @@ async function main() {
       tell(r, x => [`Suggested: ${x.title}`, ...x.files.map(f => '  ' + f), ...(x.old ? [`Careful: this is made on an older version. The newest one is ${x.old}.`] : []), x.url, ...(x.branch ? [`Branch ${x.branch.branch} is in ${client.env.short(x.branch.root)}. Nothing was pushed.`] : []), ...x.elsewhere.map(e => `Some files come from ${e.repo}. Change them there: ${e.files.join(', ')}`)]);
       return 0;
     }
-    case 'leave': tell(await client.leave({clear: o.clear, wait: Number(o.wait ?? 60) * 1000}), r => [r.left ? `This computer left ${r.left}.` : 'This computer was not connected.', ...(r.kept.length ? [`Your edited copies are in ${client.env.short(client.folders.kept)}: ${r.kept.join(', ')}`] : []), ...(r.told ? [] : ['Kanboard could not be told. Sign this computer out there, under "My computers".'])]); return 0;
+    case 'leave': tell(await client.leave({clear: o.clear, wait: Number(o.wait ?? 60) * 1000}), r => [r.left ? `This computer left ${r.left}.` : 'This computer was not connected.', ...(r.kept.length ? [`Your edited copies are in ${client.env.short(client.folders.kept)}: ${r.kept.join(', ')}`] : []), ...(r.told ? [] : ['Kanboard could not be told. Sign this computer out there, under "My skills".'])]); return 0;
     case 'run': {
       const every = Math.max(60, Number(o.every ?? 900)) * 1000;
       let stop = false, wake = () => {};

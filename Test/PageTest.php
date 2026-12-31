@@ -33,7 +33,7 @@ final class PageTest extends QuartermasterTestCase
         parent::tearDown();
     }
 
-    /** Runs one action. @return array{html: string, to: string} */
+    /** Runs one action. @return array{html: string, to: string, json: mixed, status: int} */
     private function visit(string $class, string $action, array $query = [], ?array $post = null, bool $token = true, array $files = []): array
     {
         // A browser sends text, whatever it is.
@@ -42,10 +42,11 @@ final class PageTest extends QuartermasterTestCase
         $post !== null && $token && $post += ['csrf_token' => $this->container['token']->getCSRFToken()];
         unset($this->container['request']); // the last visit used it
         $this->container['request'] = new Request($this->container, ['REQUEST_METHOD' => $post === null ? 'GET' : 'POST', 'PHP_SELF' => '/index.php', 'HTTP_X_REQUESTED_WITH' => 'XMLHttpRequest'], $query, $post ?? [], $files);
-        $got = ['html' => '', 'to' => ''];
+        $got = ['html' => '', 'to' => '', 'json' => null, 'status' => 0];
         $response = $this->createMock(Response::class);
         $response->method('html')->willReturnCallback(static function (string $html) use (&$got): void { $got['html'] = $html; });
         $response->method('redirect')->willReturnCallback(static function (string $to) use (&$got): void { $got['to'] = $to; });
+        $response->method('json')->willReturnCallback(static function (array $data, int $status = 200) use (&$got): void { [$got['json'], $got['status']] = [$data, $status]; });
         $response->method('send')->willReturnCallback(static function () : void {});
         $this->container['response'] = $response;
         (new $class($this->container))->$action();
@@ -106,10 +107,10 @@ final class PageTest extends QuartermasterTestCase
         $this->as($this->tom);
         $suggestion = $this->qm->proposals->propose($id, 1, 'Sharper', self::files(['skills/graft/SKILL.md' => self::skill('graft', 'Use a sharp knife.')]))['id'];
         $pages = [
-            'index' => [], 'waiting' => [], 'computers' => [], 'add' => [], 'package' => ['package_id' => $id], 'file' => ['package_id' => $id, 'path' => 'skills/graft/SKILL.md'],
+            'index' => [], 'waiting' => [], 'add' => [], 'package' => ['package_id' => $id], 'file' => ['package_id' => $id, 'path' => 'skills/graft/SKILL.md'],
             'compare' => ['package_id' => $id, 'from' => 0, 'to' => 1], 'decide' => ['package_id' => $id, 'version' => 1], 'proposal' => ['proposal_id' => $suggestion], 'project' => ['project_id' => $this->orchard], 'history' => ['package_id' => $id],
         ];
-        $this->assertSame([], array_values(array_diff(self::actions(QuartermasterController::class), array_keys($pages), ['download'])), 'a page without a test');
+        $this->assertSame([], array_values(array_diff(self::actions(QuartermasterController::class), array_keys($pages), ['download', 'read', 'computers'])), 'a page without a test');
         foreach ([$this->mia, $this->tom, $this->root] as $who) {
             $this->as($who);
             foreach ($pages as $action => $query) {
@@ -126,6 +127,39 @@ final class PageTest extends QuartermasterTestCase
             }
         }
         $this->assertStringNotContainsString('grafts', $this->look('index'));
+        foreach (['read', 'download'] as $action) {
+            try {
+                $this->look($action, ['package_id' => $id, 'path' => 'skills/graft/SKILL.md']);
+                $this->fail($action.' answered a stranger.');
+            } catch (AccessForbiddenException|PageNotFoundException) {
+                $this->addToAssertionCount(1);
+            }
+        }
+        $this->assertStringContainsString('action=waiting', $to = $this->visit(QuartermasterController::class, 'computers')['to']);
+        $this->assertStringEndsWith('#computers', $to);
+    }
+
+    /** One way in for those who may add, and none that ends in a refusal for the others. */
+    public function testOnlyThoseWhoMayAddAreOfferedTo(): void
+    {
+        $this->assertStringContainsString('data-qm-drop', $this->look('index'));
+        $this->as($this->tom);
+        $page = $this->look('index');
+        $this->assertStringNotContainsString('data-qm-drop', $page);
+        $this->assertStringNotContainsString('action=add', $page);
+    }
+
+    public function testTheLibraryIsFilteredByOwnerAndWords(): void
+    {
+        $git = $this->make('apples')['package']['id'];
+        $this->make('pears', 0, ['skills/pick/SKILL.md' => self::skill('pick')]);
+        $this->qm->sources->own($git, 'git', 'git.example.com/ada/skills', 'apples', 'main');
+        $shown = fn (array $query): array => preg_match_all('/data-qm-package="([a-z]+)"/', $this->look('index', $query), $m) ? $m[1] : [];
+        $this->assertSame(['apples', 'pears'], $shown([]));
+        $this->assertSame(['apples'], $shown(['owner' => 'git']));
+        $this->assertSame(['pears'], $shown(['owner' => 'board']));
+        $this->assertSame(['pears'], $shown(['search' => 'pick']));
+        $this->assertSame(['apples', 'pears'], $shown(['owner' => 'nobody']));
     }
 
     public function testSkillTextIsNeverMarkup(): void
@@ -206,12 +240,137 @@ final class PageTest extends QuartermasterTestCase
         $this->as($this->tom);
         $this->qm->people->byItselfHere($a, true);
         $page = $this->look('waiting');
-        $this->assertStringContainsString('name="yes['.$a.'-1]"', $page);
-        $this->assertStringNotContainsString('checked', $page, 'nothing is chosen before the person chooses');
+        $this->assertStringContainsString('name="yes['.$a.'-1]" value="'.$this->s->version($a, 1)['tree'].'"', $page);
+        $this->assertStringContainsString('apples v1, pears v1', $page, 'the button names what it takes');
         $this->act('accept', ['yes' => [$a.'-1' => $this->s->version($a, 1)['tree'], $b.'-1' => $this->s->version($b, 1)['tree']]]);
         $this->assertSame([], $this->qm->people->waitingFor($this->tom));
         $this->assertTrue($this->qm->people->updatesByItself($this->tom, $a));
         $this->assertFalse($this->qm->people->updatesByItself($this->tom, $b));
+    }
+
+    /** What can run is never one of several: not on the page, and not when it is sent anyway. */
+    public function testOneButtonTakesNothingThatCanRun(): void
+    {
+        $words = $this->make('apples')['package']['id'];
+        $this->s->release($words, 1);
+        $this->qm->people->assign($words, 'all');
+        $runs = $this->orchard();
+        $this->as($this->tom);
+        $page = $this->look('waiting');
+        $this->assertStringContainsString('name="yes['.$words.'-1]"', $page);
+        $this->assertStringNotContainsString('name="yes['.$runs.'-1]"', $page);
+        $this->act('accept', ['yes' => [$words.'-1' => $this->s->version($words, 1)['tree'], $runs.'-1' => $this->s->version($runs, 1)['tree']]]);
+        $this->assertCount(2, $this->qm->people->waitingFor($this->tom), 'all or none');
+        $this->assertStringContainsString('look at it by itself', $this->flash());
+    }
+
+    public function testANoSaysWhyToThoseWhoManageIt(): void
+    {
+        $id = $this->orchard();
+        $this->as($this->tom);
+        $page = $this->look('waiting');
+        $this->assertStringContainsString('First install', $page);
+        $this->act('decide', ['package_id' => $id, 'version' => 1, 'tree' => $this->s->version($id, 1)['tree'], 'answer' => 'no', 'reason' => 'It <u>cuts</u> too much.']);
+        $page = $this->look('waiting');
+        $this->assertStringContainsString('It &lt;u&gt;cuts&lt;/u&gt; too much.', str_replace('&amp;', '&', $page), 'one\'s own answer');
+        $this->assertStringNotContainsString('data-qm="waiting"', $page);
+        $this->as($this->mia);
+        $this->assertStringContainsString('too much.', $this->look('package', ['package_id' => $id]));
+        $this->as($this->ada());
+        $this->assertStringNotContainsString('too much.', $this->look('package', ['package_id' => $id]), 'a member does not read it');
+    }
+
+    /** Another member of Orchard, who manages nothing. */
+    private function ada(): int
+    {
+        $id = (int) $this->container['userModel']->create(['username' => 'ada2', 'name' => 'Ada Two', 'password' => 'secret-word']);
+        $this->container['projectUserRoleModel']->addUser($this->orchard, $id, \Kanboard\Core\Security\Role::PROJECT_MEMBER);
+        return $id;
+    }
+
+    // The editor
+
+    private function send(string $action, int $id, int $base, array $changes, string $note = ''): array
+    {
+        return $this->act($action, ['package_id' => $id, 'base' => $base, 'note' => $note, 'changes' => json_encode($changes)]);
+    }
+
+    public function testTheEditorSavesAllItsChangesAsOneVersion(): void
+    {
+        $id = $this->make('apples', 0, ['skills/prune/SKILL.md' => self::skill(), 'skills/prune/old.md' => "one\r\ntwo\r\n", 'skills/prune/run.sh' => ["#!/bin/sh\n", true], 'skills/prune/gone.md' => 'x'])['package']['id'];
+        $got = $this->send('saveAll', $id, 1, ['files' => [
+            ['path' => 'skills/prune/more/new.md', 'from' => 'skills/prune/old.md', 'content' => "one\nthree\n"], ['path' => 'skills/prune/go.sh', 'from' => 'skills/prune/run.sh'],
+            ['path' => 'skills/prune/added.md', 'content' => 'New.'], ['path' => 'skills/prune/dot.bin', 'content_base64' => base64_encode("\0\1")],
+        ], 'leave_out' => ['skills/prune/old.md', 'skills/prune/run.sh', 'skills/prune/gone.md']], 'All of it');
+        $this->assertSame(200, $got['status'], json_encode($got['json']));
+        $this->assertStringContainsString('action=package', $got['json']['to']);
+        $version = $this->s->version($id);
+        $this->assertSame([2, 'All of it'], [$version['number'], $version['note']]);
+        $this->assertSame(['skills/prune/SKILL.md', 'skills/prune/added.md', 'skills/prune/dot.bin', 'skills/prune/go.sh', 'skills/prune/more/new.md'], array_column($version['files'], 'path'));
+        $this->assertTrue($this->s->file($id, 'skills/prune/go.sh')['executable'], 'a moved program still runs');
+        $this->assertSame("one\r\nthree\r\n", $this->s->file($id, 'skills/prune/more/new.md')['text'], 'lines end the way they did');
+    }
+
+    public function testTheEditorKeepsItsTextWhenSomeoneSavedFirst(): void
+    {
+        $id = $this->orchard();
+        $this->as($this->bot)->save($id, 1, ['skills/graft/more.md' => 'More.']);
+        $this->as($this->mia);
+        $got = $this->send('saveAll', $id, 1, ['files' => [['path' => 'skills/graft/mine.md', 'content' => 'Mine.']]]);
+        $this->assertSame(409, $got['status']);
+        $this->assertSame(['base' => 1, 'newest' => 2, 'by' => $this->s->version($id, 2)['author']], $got['json']['stale']);
+        $this->assertSame(2, $this->s->package($id)['head']);
+        $got = $this->send('saveAll', $id, 2, ['files' => [['path' => '../out.md', 'content' => 'Mine.']]]);
+        $this->assertSame(400, $got['status']);
+        $this->assertNotSame('', $got['json']['problem']);
+        $this->assertSame(400, $this->act('saveAll', ['package_id' => $id, 'base' => 2, 'changes' => '{"files":'])['status'], 'cut off on the way');
+        $this->assertSame(2, $this->s->package($id)['head']);
+    }
+
+    public function testTheEditorSuggestsWhereThisPersonMayNotSave(): void
+    {
+        $id = $this->orchard();
+        $this->as($this->tom);
+        $got = $this->send('saveAll', $id, 1, ['files' => [['path' => 'skills/graft/mine.md', 'content' => 'Mine.']]], 'Mine');
+        $this->assertStringContainsString('action=proposal', $got['json']['to']);
+        $this->assertSame(1, $this->s->package($id)['head']);
+        $this->as($this->otto);
+        $this->expectException(AccessForbiddenException::class);
+        $this->send('saveAll', $id, 1, ['files' => [['path' => 'skills/graft/mine.md', 'content' => 'Mine.']]]);
+    }
+
+    public function testTheEditorShowsWhatItsChangesDoBeforeASave(): void
+    {
+        $id = $this->make('apples', 0, ['skills/prune/SKILL.md' => self::skill()])['package']['id'];
+        $got = $this->send('preview', $id, 1, ['files' => [['path' => 'skills/prune/b.sh', 'content' => "#!/bin/sh\n<i>x</i>\n", 'executable' => true]]]);
+        $this->assertSame([200, 1], [$got['status'], $got['json']['files']]);
+        $this->assertStringContainsString('1 new thing can run.', $got['json']['html']);
+        $this->assertStringContainsString('&lt;i&gt;', $got['json']['html']);
+        $this->assertStringNotContainsString('<i>x', $got['json']['html']);
+        $this->assertSame(1, $this->s->package($id)['head'], 'nothing is saved');
+    }
+
+    public function testTheEditorReadsAVersionAndAFile(): void
+    {
+        $id = $this->orchard();
+        $this->as($this->tom);
+        $read = fn (array $more = []): array => $this->visit(QuartermasterController::class, 'read', ['package_id' => $id] + $more)['json'];
+        $this->assertSame([1, ['skills/graft/SKILL.md', 'skills/graft/cut.sh']], [$read()['number'], array_column($read()['files'], 'path')]);
+        $file = $read(['path' => 'skills/graft/cut.sh', 'version' => 1]);
+        $this->assertSame(["#!/bin/sh\necho cut\n", true], [$file['text'], $file['executable']]);
+        $this->assertArrayNotHasKey('content_base64', $file);
+    }
+
+    public function testRestoringWhatGitOwnsIsASuggestion(): void
+    {
+        $id = $this->make('apples', 0, ['skills/prune/SKILL.md' => self::skill(), 'a.md' => 'one'])['package']['id'];
+        $this->s->save($id, 1, ['a.md' => 'two', 'b.md' => 'more']);
+        $this->qm->sources->own($id, 'git', 'git.example.com/ada/skills', 'apples', 'main');
+        $this->assertStringContainsString('Propose restore', $this->look('package', ['package_id' => $id]));
+        $this->assertStringContainsString('action=proposal', $this->act('restore', ['package_id' => $id, 'version' => 1])['to']);
+        $this->assertSame(2, $this->s->package($id)['head']);
+        $made = $this->qm->proposals->proposals($id)['proposals'][0];
+        $this->assertSame(['a.md', 'b.md'], array_column($this->qm->proposals->proposal($made['id'])['files'], 'path'));
     }
 
     public function testASaveOnAnOldVersionGivesTheTextBack(): void
@@ -315,6 +474,7 @@ final class PageTest extends QuartermasterTestCase
         $this->act('give', ['package_id' => $id, 'scope' => 'project', 'target' => $this->orchard, 'back' => 'project']);
         $page = $this->look('project', ['project_id' => $this->orchard]);
         $this->assertStringContainsString('Nobody gets it yet: no version is released.', $page);
+        $this->assertStringContainsString('name="assignment_id"', $page);
         $this->assertStringNotContainsString('name="assignment_id" value="'.$everyone.'"', $page);
         // Asked anyway, it is refused: that one is not the project's.
         try {
@@ -325,6 +485,9 @@ final class PageTest extends QuartermasterTestCase
         }
         // What an agent saved shows only where the package is.
         $this->s->release($id, 1);
+        $this->assertStringContainsString('data-qm-person="waiting"', $this->look('project', ['project_id' => $this->orchard]));
+        $this->as($this->tom);
+        $this->assertStringNotContainsString('data-qm-person', $this->look('project', ['project_id' => $this->orchard]), 'a member does not see what the others said');
         $this->as($this->bot)->save($id, 1, self::files(['skills/prune/SKILL.md' => self::skill('prune', 'By a robot.')]));
         $this->as($this->mia);
         $this->assertStringContainsString('data-qm-release="'.$id.'"', $this->look('project', ['project_id' => $this->orchard]));
@@ -376,12 +539,12 @@ final class PageTest extends QuartermasterTestCase
         $this->assertMatchesRegularExpression('/[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}/', $page);
         $this->assertStringContainsString('enrol', $page);
         $made = $this->qm->devices->create('Desk');
-        $this->assertStringContainsString('Desk', $page = $this->look('computers'));
+        $this->assertStringContainsString('Desk', $page = $this->look('waiting'));
         $this->assertStringNotContainsString('data-state="current"', $page, 'a computer that never spoke is not current');
         $this->now += 200 * 3600;
-        $this->assertStringContainsString('data-state="unseen"', $this->look('computers'));
+        $this->assertStringContainsString('data-state="unseen"', $this->look('waiting'));
         $this->act('rename', ['device_id' => $made['device_id'], 'name' => 'Desk two']);
-        $this->assertStringContainsString('Desk two', $this->look('computers'));
+        $this->assertStringContainsString('Desk two', $this->look('waiting'));
         $this->act('letPush', ['device_id' => $made['device_id'], 'on' => '1']);
         $this->assertTrue($this->qm->devices->mine()['devices'][0]['may_push']);
         $this->act('letPush', ['device_id' => $made['device_id'], 'on' => '0']);

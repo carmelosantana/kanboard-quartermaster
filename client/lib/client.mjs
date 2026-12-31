@@ -36,7 +36,7 @@ export class Client {
 
   enrolled() { const c = this.state.config(); return Boolean(c.token && c.url); }
 
-  /** With a one-time code from "My computers". `by` is the program that asks, if it is not the person's own command line. */
+  /** With a one-time code from "My skills". `by` is the program that asks, if it is not the person's own command line. */
   async enrol({url, code, name = '', by = ''}) {
     this.#free(url);
     const board = new Board({url});
@@ -157,7 +157,7 @@ export class Client {
 
   #board() {
     const config = this.state.config();
-    if (!config.token) throw new Error('This computer is not enrolled yet. Make a code under "My computers" on your Kanboard and run: quartermaster enrol <address> <code>');
+    if (!config.token) throw new Error('This computer is not enrolled yet. Make a code under "My skills" on your Kanboard and run: quartermaster enrol <address> <code>');
     return new Board(config);
   }
 
@@ -193,7 +193,7 @@ export class Client {
   async sync({acceptOlder = false, wait = 0, only = null, restore = null, undo = null, resume = null, allow = null} = {}) {
     return this.state.alone(async () => {
       const config = this.state.config();
-      if (!config.token) throw new Error('This computer is not enrolled yet. Make a code under "My computers" on your Kanboard and run: quartermaster enrol <address> <code>');
+      if (!config.token) throw new Error('This computer is not enrolled yet. Make a code under "My skills" on your Kanboard and run: quartermaster enrol <address> <code>');
       await this.#recover();
       const lock = this.state.lock();
       const board = new Board(config);
@@ -633,7 +633,7 @@ export class Client {
 
   warnings(ctx = this.#context(this.state.lock())) {
     const out = [...this.troubles ?? []], newest = ctx.lock.set.client;
-    if (newest && newest !== VERSION) out.push(`Kanboard has another version of this client (${newest}, here ${VERSION}). "My computers" shows the line that installs it.`);
+    if (newest && newest !== VERSION) out.push(`Kanboard has another version of this client (${newest}, here ${VERSION}). "My skills" shows the line that installs it.`);
     const old = oldInstaller(this.env);
     if (old.timer) out.push('The old installer still runs every 15 minutes (skills-sync.timer) and writes into the same folders. Switch it off before you take skills over.');
     for (const a of ctx.agents) for (const folder of a.linked ?? []) {

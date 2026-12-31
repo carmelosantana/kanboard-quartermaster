@@ -46,3 +46,9 @@ function create_tables(PDO $pdo, array $t): void
     }
     $pdo->exec("INSERT INTO qm_state (name, value) VALUES ('store', '')");
 }
+
+/** Version 2: a no can say why. */
+function add_reasons(PDO $pdo): void
+{
+    $pdo->exec("ALTER TABLE qm_decisions ADD COLUMN reason VARCHAR(300) NOT NULL DEFAULT ''");
+}

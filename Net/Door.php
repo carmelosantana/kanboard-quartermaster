@@ -57,7 +57,7 @@ final class Door
                 $this->app->access->act((int) $device['user_id'], $what === 'push' && $pushes);
                 $devices->seen($device);
                 if ($what === 'push' && !$pushes) {
-                    return $this->say(403, ['error' => 'This computer may not send packages yet. Allow it under My computers: '.$this->app->link('computers'), 'code' => 'may_push'], $server);
+                    return $this->say(403, ['error' => 'This computer may not send packages yet. Allow it under My skills: '.$this->app->link('computers'), 'code' => 'may_push'], $server);
                 }
             }
             $body = $method === 'POST' ? $this->body($read) : [];
@@ -72,7 +72,7 @@ final class Door
                 'enrol' => $devices->redeem($body['code'] ?? '', $body['name'] ?? '', $body['client'] ?? '', $body['platform'] ?? '', $body['named'] ?? true),
             }, $server);
         } catch (AccessDeniedException) {
-            return $this->say($what === 'files' ? 404 : 403, ['error' => $what === 'enrol' ? 'This code is wrong, used or too old. Make a new one under My computers.' : 'That is not there, or not yours.'], $server);
+            return $this->say($what === 'files' ? 404 : 403, ['error' => $what === 'enrol' ? 'This code is wrong, used or too old. Make a new one under My skills.' : 'That is not there, or not yours.'], $server);
         } catch (InvalidArgumentException $e) {
             return $this->say(400, ['error' => $e->getMessage()], $server);
         } catch (Throwable $e) {

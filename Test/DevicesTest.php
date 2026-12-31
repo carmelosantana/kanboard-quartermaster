@@ -40,7 +40,7 @@ final class DevicesTest extends QuartermasterTestCase
         $this->assertSame(200, $this->ask('check', $answer['token'])[0]);
         [$status, $wrong] = $this->ask('enrol', '', ['code' => $code, 'name' => 'x']);
         $this->assertSame(403, $status, 'used');
-        $this->assertStringContainsString('My computers', $wrong['error'], 'the name of the page that makes a new code');
+        $this->assertStringContainsString('My skills', $wrong['error'], 'the name of the page that makes a new code');
         $this->as($this->tom);
         $code = $this->qm->devices->invite('Other')['code'];
         $this->now += 601;
@@ -202,6 +202,39 @@ final class DevicesTest extends QuartermasterTestCase
         $this->assertSame(['offered-only', 'apples'], $names());
     }
 
+    /** A computer is read agent by agent. What is wrong with one copy is not said of the others, and what waits is said of each. */
+    public function testAComputerIsShownByAgentWithTheWorstFirst(): void
+    {
+        [$id, $token] = $this->ready();
+        $only = $this->as($this->root)->create('claude-only', self::files(['SKILL.md' => self::skill('x')]))['package']['id'];
+        $this->s->chooseAgents($only, ['claude']);
+        $this->s->release($only, 1);
+        $this->qm->people->assign($only, 'all');
+        [, $set] = $this->ask('set', $token);
+        $tree = $this->as($this->root)->version($id, 1)['tree'];
+        $place = static fn (string $agent, string $state, string $note = ''): array => ['agent' => $agent, 'folder' => "~/.$agent/x", 'state' => $state, 'note' => $note];
+        $this->ask('report', $token, ['number' => $set['number'], 'agents' => [['agent' => 'claude', 'home' => '~/.claude'], ['agent' => 'claude', 'home' => '~/.claude-work'], ['agent' => 'codex', 'home' => '~/.codex'], ['agent' => 'pi', 'home' => '~/.pi/agent']],
+            'packages' => [['package_id' => $id, 'state' => 'edited', 'tree' => $tree, 'note' => 'You changed this copy.', 'places' => [$place('claude', 'current'), $place('claude', 'current'), $place('codex', 'edited', 'Changed here: a.md'), $place('pi', 'unsupported', 'No hooks')]]]]);
+        $show = function (): array {
+            $this->as($this->tom);
+            $device = $this->qm->devices->mine()['devices'][0];
+            return array_map(static fn (array $a): array => [$a['agent'], $a['state'], array_map(static fn (array $r): string => $r['name'].' '.$r['state'].($r['note'] === '' ? '' : ': '.$r['note']), $a['rows'])], \Kanboard\Plugin\Quartermaster\Model\Devices::byAgent($device));
+        };
+        $this->assertSame([
+            ['codex', 'edited', ['apples edited: Changed here: a.md']],
+            ['pi', 'unsupported', ['apples unsupported: No hooks']],
+            ['claude', 'waiting', ['claude-only waiting', 'apples current', 'apples current']],
+        ], $show(), 'a package for one agent is not said to wait for the others');
+        $this->as($this->root)->save($id, 1, ['b.md' => 'Two']);
+        $this->s->release($id, 2);
+        $this->as($this->tom);
+        $this->qm->people->decide($id, 2, $this->s->version($id, 2)['tree'], true);
+        $this->assertSame(['codex conflict: Changed here: a.md', 'claude behind', 'pi unsupported: No hooks'], array_map(static fn (array $a): string => $a[0].' '.explode(' ', $a[2][0], 2)[1], $show()));
+        $this->now += 9 * 86400;
+        $this->assertSame(['unseen'], array_values(array_unique(array_column($show(), 1))));
+        $this->assertSame([], \Kanboard\Plugin\Quartermaster\Model\Devices::byAgent(['agents' => [], 'packages' => []]));
+    }
+
     /** A lost computer must not be able to change what others get, whatever its person may do. */
     public function testAComputerOnlySuggestsAlsoWhenItsPersonManagesThePackage(): void
     {
@@ -220,7 +253,7 @@ final class DevicesTest extends QuartermasterTestCase
             'contents' => array_combine(array_map(static fn (string $t): string => hash('sha256', $t), $files), array_map(base64_encode(...), $files))];
         [$status, $answer] = $this->ask('push', $token, $push);
         $this->assertSame(403, $status);
-        $this->assertStringContainsString('My computers', $answer['error'], 'it says where to allow it');
+        $this->assertStringContainsString('My skills', $answer['error'], 'it says where to allow it');
         $this->as($this->tom);
         $this->denied(fn () => $this->qm->devices->mayPush($device, true));
         $this->as($this->bot);

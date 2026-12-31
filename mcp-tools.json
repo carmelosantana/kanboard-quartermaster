@@ -501,6 +501,11 @@
                     "type": "boolean",
                     "description": "true for yes, false for no."
                 },
+                "reason": {
+                    "type": "string",
+                    "maxLength": 300,
+                    "description": "Why not. Those who manage the package can read it."
+                },
                 "device_id": {
                     "type": "integer",
                     "minimum": 1,
@@ -536,7 +541,9 @@
                             "tree",
                             "accept"
                         ],
-                        "optional": []
+                        "optional": [
+                            "reason"
+                        ]
                     },
                     "errors": []
                 },
