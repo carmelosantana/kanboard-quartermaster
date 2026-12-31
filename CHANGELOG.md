@@ -7,11 +7,13 @@
 - The editor keeps every change in one draft: edit, add, rename, move and delete files and folders, and save them as one
   version. When someone saved first, your text stays and both sets of changes can be joined.
 - One button accepts all updates that are only text. Anything with code or new access is still looked at by itself.
-- A no can say why. Those who manage the package can read it. The MCP tool takes a `reason` too.
+- A no can say why, or not. Those who manage the package can read it. The MCP tool takes a `reason` too.
 - Restoring an old version of a package that Git owns makes a proposal.
 - A computer keeps the name typed on the page, unless one is typed on the computer.
 - The command and the timer find Node again after an update moved it.
 - A report after a long install reaches the board. It could be lost until the next sync.
+- What a computer or the editor sends is counted before it is read. A request of very many small things, or one that named
+  a large file many times, could fill the memory of the server process that answered it.
 
 ## 0.1.0 — 2026-12-29
 

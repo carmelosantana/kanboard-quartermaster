@@ -89,9 +89,33 @@ final class Input
         return strlen($text) > (int) ($most * 1.4) + 16 ? null : base64_decode($text, true);
     }
 
+    /**
+     * What the editor or a computer sends as JSON, or null when it is none. A list of very small things takes fifty times
+     * the memory of its text. So objects, lists and entries are counted in the text first, and $says is said when there
+     * are more than $most.
+     */
+    public static function json(string $text, int $most, string $says): ?array
+    {
+        $end = strlen($text);
+        for ($at = $things = 0; ($at += strcspn($text, '"{[,', $at)) < $end; $at++) {
+            if ($text[$at] !== '"') {
+                if (++$things > $most) {
+                    throw new InvalidArgumentException($says);
+                }
+                continue;
+            }
+            for ($at++; ($at += strcspn($text, '"\\', $at)) < $end && $text[$at] === '\\'; $at += 2);
+        }
+        $value = json_decode($text, true, 32);
+        return is_array($value) ? $value : null;
+    }
+
     /** A browser sends a text with CRLF or LF, whatever the file had. Files keep the kind of line they had. */
     public static function lines(string $text, string $like = ''): string
     {
+        if (strlen($text) > 2 * Tree::FILE_MAX) {
+            throw new InvalidArgumentException('A file is larger than 2 MB.'); // also when every other byte is half a line end
+        }
         $text = str_replace("\r\n", "\n", $text);
         return str_contains($like, "\r\n") ? str_replace("\n", "\r\n", $text) : $text;
     }

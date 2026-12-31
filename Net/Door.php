@@ -17,6 +17,10 @@ use Throwable;
 final class Door
 {
     private const BODY_MAX = 24 * 1024 * 1024;
+    /** To enrol nobody has to be known yet, and a code and three names are short. */
+    private const ENROL_MAX = 10_000;
+    /** Objects, lists and entries in one body. The largest report there may be has fewer. */
+    private const THINGS_MAX = 100_000;
     /** Question => the method it comes with. */
     private const ASKS = ['client' => 'GET', 'check' => 'GET', 'set' => 'GET', 'files' => 'POST', 'report' => 'POST', 'push' => 'POST', 'propose' => 'POST', 'leave' => 'POST', 'enrol' => 'POST'];
 
@@ -60,7 +64,7 @@ final class Door
                     return $this->say(403, ['error' => 'This computer may not send packages yet. Allow it under My skills: '.$this->app->link('computers'), 'code' => 'may_push'], $server);
                 }
             }
-            $body = $method === 'POST' ? $this->body($read) : [];
+            $body = $method === 'POST' ? $this->body($read, $what === 'enrol' ? self::ENROL_MAX : self::BODY_MAX) : [];
             return $this->say(200, match ($what) {
                 'check' => $devices->check($device, $get['n'] ?? 0, $get['h'] ?? ''),
                 'set' => $devices->set($device),
@@ -83,14 +87,13 @@ final class Door
         }
     }
 
-    private function body(callable $read): array
+    private function body(callable $read, int $most): array
     {
-        $raw = $read(self::BODY_MAX);
-        if (strlen($raw) > self::BODY_MAX) {
+        $raw = $read($most);
+        if (strlen($raw) > $most) {
             throw new InvalidArgumentException('This is more than Kanboard takes at once.');
         }
-        $body = json_decode($raw, true, 32);
-        return is_array($body) ? $body : throw new InvalidArgumentException('The body must be a JSON object.');
+        return Input::json($raw, self::THINGS_MAX, 'This is more than Kanboard takes at once.') ?? throw new InvalidArgumentException('The body must be a JSON object.');
     }
 
     private function say(int $status, array $answer, array $server): array

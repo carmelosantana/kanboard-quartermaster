@@ -6,6 +6,7 @@ use InvalidArgumentException;
 use Kanboard\Controller\BaseController;
 use Kanboard\Plugin\Quartermaster\Model\Input;
 use Kanboard\Plugin\Quartermaster\Model\Stale;
+use Kanboard\Plugin\Quartermaster\Model\Tree;
 
 /** Everything on the pages that changes something: POST and a token, always. */
 final class QuartermasterSaveController extends BaseController
@@ -111,10 +112,8 @@ final class QuartermasterSaveController extends BaseController
     /** @return array{list<array>, list<string>} what the editor changed: files, and paths that are gone */
     private function changes(): array
     {
-        $changes = json_decode($this->raw('changes'), true);
-        if (!is_array($changes)) {
-            throw new InvalidArgumentException('The changes did not arrive whole. Try again.');
-        }
+        // A file has up to four entries here, and a path to leave out is one.
+        $changes = Input::json($this->raw('changes'), 8 * Tree::FILES_MAX, 'A package can have up to 1,000 files.') ?? throw new InvalidArgumentException('The changes did not arrive whole. Try again.');
         return [$this->qm()->service->filled($this->package(), $this->field('base'), $changes['files'] ?? []), Input::paths($changes['leave_out'] ?? [])];
     }
 

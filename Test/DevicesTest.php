@@ -31,6 +31,24 @@ final class DevicesTest extends QuartermasterTestCase
         return [$id, $this->qm->devices->create('Laptop')['token']];
     }
 
+    /** Very small things take fifty times the memory of their text. Anyone at all may ask to enrol, so this is counted first. */
+    public function testABodyOfVerySmallThingsIsCountedBeforeItIsRead(): void
+    {
+        $token = $this->ready()[1];
+        $many = substr(str_repeat('{"a":1},', 1_000_000), 0, -1);
+        foreach (['enrol' => '', 'report' => $token, 'files' => $token] as $what => $as) {
+            $server = ['REQUEST_METHOD' => 'POST', 'HTTP_X_QUARTERMASTER_TOKEN' => $as];
+            foreach (['{"packages":['.$many.']}', '{"code":"x","hashes":['.substr(str_repeat('"a",', 2_000_000), 0, -1).']}'] as $body) {
+                $before = memory_get_usage();
+                memory_reset_peak_usage();
+                $answer = $this->qm->door->answer($server, ['quartermaster' => $what], static fn (int $most): string => substr($body, 0, $most + 1));
+                $this->assertSame([400, 'This is more than Kanboard takes at once.'], [$answer['status'], json_decode($answer['body'], true)['error']], $what);
+                $this->assertLessThan(10, (memory_get_peak_usage() - $before) / 1e6, 'MB, '.$what);
+            }
+        }
+        $this->assertSame(400, $this->qm->door->answer(['REQUEST_METHOD' => 'POST'], ['quartermaster' => 'enrol'], static fn (): string => '"code"')['status'], 'no object');
+    }
+
     public function testACodeIsGoodForOneDeviceAndTenMinutes(): void
     {
         $this->as($this->tom);

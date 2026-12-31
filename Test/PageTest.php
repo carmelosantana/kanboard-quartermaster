@@ -270,6 +270,10 @@ final class PageTest extends QuartermasterTestCase
         $this->as($this->tom);
         $page = $this->look('waiting');
         $this->assertStringContainsString('First install', $page);
+        $this->assertMatchesRegularExpression('~Reason \(optional\)<textarea name="reason"[^>]*>~', $page);
+        $this->assertDoesNotMatchRegularExpression('~<textarea name="reason"[^>]* required~', $page);
+        $this->act('decide', ['package_id' => $id, 'version' => 1, 'tree' => $this->s->version($id, 1)['tree'], 'answer' => 'no', 'reason' => '']);
+        $this->assertStringContainsString('<div>Declined</div>', $this->look('waiting'), 'a no needs no reason');
         $this->act('decide', ['package_id' => $id, 'version' => 1, 'tree' => $this->s->version($id, 1)['tree'], 'answer' => 'no', 'reason' => 'It <u>cuts</u> too much.']);
         $page = $this->look('waiting');
         $this->assertStringContainsString('It &lt;u&gt;cuts&lt;/u&gt; too much.', str_replace('&amp;', '&', $page), 'one\'s own answer');
@@ -297,16 +301,18 @@ final class PageTest extends QuartermasterTestCase
 
     public function testTheEditorSavesAllItsChangesAsOneVersion(): void
     {
-        $id = $this->make('apples', 0, ['skills/prune/SKILL.md' => self::skill(), 'skills/prune/old.md' => "one\r\ntwo\r\n", 'skills/prune/run.sh' => ["#!/bin/sh\n", true], 'skills/prune/gone.md' => 'x'])['package']['id'];
+        $id = $this->make('apples', 0, ['skills/prune/SKILL.md' => self::skill(), 'skills/prune/old.md' => "one\r\ntwo\r\n", 'skills/prune/run.sh' => ["#!/bin/sh\n", true], 'skills/prune/gone.md' => 'x', 'skills/prune/apple.png' => "\x89PNG\r\n\0\xff"])['package']['id'];
         $got = $this->send('saveAll', $id, 1, ['files' => [
+            ['path' => 'skills/prune/more/pear.png', 'from' => 'skills/prune/apple.png'],
             ['path' => 'skills/prune/more/new.md', 'from' => 'skills/prune/old.md', 'content' => "one\nthree\n"], ['path' => 'skills/prune/go.sh', 'from' => 'skills/prune/run.sh'],
             ['path' => 'skills/prune/added.md', 'content' => 'New.'], ['path' => 'skills/prune/dot.bin', 'content_base64' => base64_encode("\0\1")],
-        ], 'leave_out' => ['skills/prune/old.md', 'skills/prune/run.sh', 'skills/prune/gone.md']], 'All of it');
+        ], 'leave_out' => ['skills/prune/old.md', 'skills/prune/run.sh', 'skills/prune/gone.md', 'skills/prune/apple.png']], 'All of it');
         $this->assertSame(200, $got['status'], json_encode($got['json']));
         $this->assertStringContainsString('action=package', $got['json']['to']);
         $version = $this->s->version($id);
         $this->assertSame([2, 'All of it'], [$version['number'], $version['note']]);
-        $this->assertSame(['skills/prune/SKILL.md', 'skills/prune/added.md', 'skills/prune/dot.bin', 'skills/prune/go.sh', 'skills/prune/more/new.md'], array_column($version['files'], 'path'));
+        $this->assertSame(['skills/prune/SKILL.md', 'skills/prune/added.md', 'skills/prune/dot.bin', 'skills/prune/go.sh', 'skills/prune/more/new.md', 'skills/prune/more/pear.png'], array_column($version['files'], 'path'));
+        $this->assertSame("\x89PNG\r\n\0\xff", base64_decode($this->s->file($id, 'skills/prune/more/pear.png')['content_base64']), 'a moved picture is the same');
         $this->assertTrue($this->s->file($id, 'skills/prune/go.sh')['executable'], 'a moved program still runs');
         $this->assertSame("one\r\nthree\r\n", $this->s->file($id, 'skills/prune/more/new.md')['text'], 'lines end the way they did');
     }
@@ -348,6 +354,68 @@ final class PageTest extends QuartermasterTestCase
         $this->assertStringContainsString('&lt;i&gt;', $got['json']['html']);
         $this->assertStringNotContainsString('<i>x', $got['json']['html']);
         $this->assertSame(1, $this->s->package($id)['head'], 'nothing is saved');
+    }
+
+    /**
+     * A draft names files by the ones they were, so a few bytes can ask for as much as there is. Whoever may read a
+     * package may ask, and what is asked for is counted before any of it is copied.
+     */
+    public function testADraftIsCountedBeforeAnythingIsCopied(): void
+    {
+        $big = str_repeat('a', 1_000_000);
+        $id = $this->make('apples', 0, ['skills/prune/SKILL.md' => self::skill(), 'assets/notes.txt' => $big, 'assets/lines.txt' => str_repeat("\r\n", 140_000), 'assets/links.md' => str_repeat("curl https://a.b/c\n", 50_000)])['package']['id'];
+        $copies = static fn (int $many, string $from, array $more = []): array => array_map(static fn (int $i): array => ['path' => "assets/copy$i.txt", 'from' => $from] + $more, range(1, $many));
+        $large = 'A package can be up to 10 MB.';
+        $many = 'A package can have up to 1,000 files.';
+        $cut = 'The changes did not arrive whole. Try again.';
+        $tiny = static fn (string $one, int $many): string => substr(str_repeat($one.',', $many), 0, -1);
+        $new = static fn (int $many, array $file): array => array_map(static fn (int $i): array => ['path' => "assets/new$i.txt"] + $file, range(1, $many));
+        $send = function (array|string $changes, int $most) use ($id): array {
+            $got = [];
+            $changes = is_string($changes) ? $changes : json_encode($changes);
+            foreach (['preview', 'saveAll'] as $action) {
+                $this->container['memoryCache']->flush();
+                $before = memory_get_usage();
+                memory_reset_peak_usage();
+                $got[] = $this->act($action, ['package_id' => $id, 'base' => 1, 'changes' => $changes]);
+                $this->assertLessThan($most, (memory_get_peak_usage() - $before) / 1e6, 'MB, '.$action.' of '.substr($changes, 0, 80));
+            }
+            return $got;
+        };
+        $this->as($this->otto);
+        foreach ([
+            [['files' => $copies(200, 'assets/notes.txt')], 5, $large],
+            [['files' => $copies(1000, 'assets/notes.txt')], 5, $large],
+            [['files' => $copies(1001, 'skills/prune/SKILL.md')], 5, $many],
+            // not too much by itself, but with what is there already
+            [['files' => $copies(8, 'assets/notes.txt')], 20, $large],
+            // what is sent along costs what the request itself did, and no more
+            [['files' => $new(11, ['content' => $big])], 25, $large],
+            [['files' => $new(11, ['content_base64' => base64_encode($big)])], 40, $large],
+            [['files' => $copies(8, 'assets/lines.txt', ['content' => str_repeat("\n", 1_300_000)])], 25, $large],
+            [['files' => $copies(3, 'assets/lines.txt', ['content' => str_repeat("\n", 1_300_000)])], 25, 'A file is larger than 2 MB'],
+            // very small things take far more memory than their text
+            ['{"files":['.$tiny('{"a":1}', 1_000_000).']}', 5, $many],
+            ['{"files":['.$tiny('[]', 1_000_000).']}', 5, $many],
+            ['{"files":[],"leave_out":['.$tiny('"a"', 1_000_000).']}', 5, $many],
+            ['{"files":[{"path":"\\\\","content":"'.str_repeat('\\"{[,', 100_000).'"},'.$tiny('{"a":"\\\\"}', 100_000).']}', 5, $many],
+        ] as [$changes, $most, $says]) {
+            foreach ($send($changes, $most) as $got) {
+                $this->assertSame(400, $got['status']);
+                $this->assertStringContainsString($says, $got['json']['problem']);
+            }
+        }
+        foreach ([
+            'as large as it may be' => [...$copies(6, 'assets/notes.txt'), ['path' => 'assets/copy.md', 'from' => 'assets/links.md']],
+            'as many as there may be' => $copies(990, 'skills/prune/SKILL.md'),
+            'nothing but brackets' => $new(1, ['content' => str_repeat('{[,"\\', 50_000)]),
+            'all of it new' => [['path' => 'assets/notes.txt', 'from' => 'assets/notes.txt', 'content' => str_repeat('b', 1_900_000)], ['path' => 'assets/more.txt', 'content' => str_repeat("c\n", 900_000)]],
+        ] as $what => $files) {
+            [$preview, $saved] = $send(['files' => $files], 45);
+            $this->assertSame(200, $preview['status'], $what.': '.($preview['json']['problem'] ?? ''));
+            $this->assertSame(count($files), $preview['json']['files'], $what);
+            $what === 'all of it new' ? $this->assertStringContainsString('up to 3 MB', $saved['json']['problem']) : $this->assertStringContainsString('action=proposal', $saved['json']['to'] ?? '', $what);
+        }
     }
 
     public function testTheEditorReadsAVersionAndAFile(): void

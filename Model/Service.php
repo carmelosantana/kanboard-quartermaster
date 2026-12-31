@@ -185,33 +185,51 @@ final class Service
     {
         $package = $this->need($package_id);
         $row = $this->row($package, $base);
-        $new = $this->changed($package, (int) $row['number'], Input::files($files), Input::paths($leave_out));
-        return ['files' => $this->compareContents($this->app->store->contents($row['tree']), $new), 'new_risks' => Risks::fresh(Risks::of($new), $this->app->store->risks($row['tree']))];
+        $files = Input::files($files);
+        $old = $this->app->store->contents($row['tree']);
+        $new = $this->onTop($package, $old, $files, Input::paths($leave_out));
+        Tree::of($new); // what a save would refuse is refused here, before it is searched
+        return ['files' => $this->compareContents($old, $new), 'new_risks' => Risks::fresh(Risks::of($new), $this->app->store->risks($row['tree']))];
     }
 
     /**
      * Files as the editor sends them. from names the file of that version it was: what the editor does not say, its
      * contents and whether it may run, comes from there, and its lines end the way they did.
      *
+     * A few bytes can name a large file many times. So all of it is measured before any of it is read, and every copy is
+     * the same string.
+     *
      * @return list<array> files in the form save() and propose() take
      */
     public function filled(mixed $package_id, mixed $base, mixed $files): array
     {
         $row = $this->row($this->need($package_id), $base);
-        $contents = null;
-        $out = [];
-        foreach (is_array($files) ? $files : throw new InvalidArgumentException('files must be a list.') as $file) {
-            if (is_array($file) && isset($file['from'])) {
-                $contents ??= $this->app->store->contents($row['tree']);
-                [$bytes, $executable] = $contents[is_string($file['from']) ? $file['from'] : ''] ?? throw new InvalidArgumentException('There is no such file in this version.');
-                $file += is_string($file['content'] ?? null) ? [] : ['content_base64' => base64_encode($bytes)];
-                isset($file['content_base64']) || $file['content'] = Input::lines($file['content'], $bytes);
-                $file += ['executable' => $executable];
-                unset($file['from']);
-            }
-            $out[] = $file;
+        if (!is_array($files) || count($files) > Tree::FILES_MAX) {
+            throw new InvalidArgumentException(is_array($files) ? 'A package can have up to 1,000 files.' : 'files must be a list.');
         }
-        return $out;
+        $there = array_column($this->app->store->files($row['tree']), null, 0);
+        $was = $read = [];
+        $size = 0;
+        foreach ($files as $i => $file) {
+            if (is_array($file) && isset($file['from'])) {
+                $was[$i] = $there[is_string($file['from']) ? $file['from'] : ''] ?? throw new InvalidArgumentException('There is no such file in this version.');
+            }
+            // What comes as base64 is measured where it is unpacked, one file after the other: Input::files().
+            $sent = is_array($file) ? $file['content'] ?? null : null;
+            $size += isset($file['content_base64']) ? 0 : (is_string($sent) ? strlen($sent) - substr_count($sent, "\r\n") : $was[$i][2] ?? 0);
+        }
+        if ($size > Tree::SIZE_MAX) {
+            throw new InvalidArgumentException('A package can be up to 10 MB.');
+        }
+        foreach ($was as $i => [, $executable, , $hash]) {
+            if (!isset($files[$i]['content_base64'])) {
+                $read[$hash] ??= (string) $this->app->store->bytes($hash);
+                $files[$i]['content'] = is_string($files[$i]['content'] ?? null) ? Input::lines($files[$i]['content'], $read[$hash]) : $read[$hash];
+            }
+            $files[$i] += ['executable' => $executable];
+            unset($files[$i]['from']);
+        }
+        return array_values($files);
     }
 
     /** The same comparison for files that are not stored. @return list<array> */
@@ -339,7 +357,12 @@ final class Service
     /** Files of a version with changes put on top. */
     public function changed(array $package, int $base, array $files, array $leaveOut): array
     {
-        $contents = $base === 0 ? [] : $this->app->store->contents($this->row($package, $base)['tree']);
+        return $this->onTop($package, $base === 0 ? [] : $this->app->store->contents($this->row($package, $base)['tree']), $files, $leaveOut);
+    }
+
+    /** @param array<string, array{string, bool}> $contents */
+    private function onTop(array $package, array $contents, array $files, array $leaveOut): array
+    {
         foreach ($leaveOut as $path) {
             if (!isset($contents[$path])) {
                 throw new InvalidArgumentException('There is no such file to leave out: '.Packages::cut($path, 120));
