@@ -37,7 +37,8 @@ export class Board {
     let answer, text;
     try {
       answer = await fetch(url, {method: sent === undefined ? 'GET' : 'POST', body: sent, redirect: 'manual', signal: AbortSignal.timeout(this.timeout),
-        headers: {'X-Quartermaster-Token': this.token, Accept: 'application/json', ...(sent === undefined ? {} : {'Content-Type': 'application/json'})}});
+        // One connection for each question. Installing can take longer than a server keeps a quiet one, and the report after it got lost.
+        headers: {'X-Quartermaster-Token': this.token, Accept: 'application/json', Connection: 'close', ...(sent === undefined ? {} : {'Content-Type': 'application/json'})}});
       text = await read(answer, ANSWER[what] ?? SMALL);
     } catch (e) {
       if (e instanceof TooMuch) throw new Away(`${url.host} sent more than this computer takes in one answer.`);

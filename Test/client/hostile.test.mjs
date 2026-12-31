@@ -85,6 +85,16 @@ test('an answer without an end is cut off', async t => {
   assert.ok(sent < 20_000_000, String(sent));
 });
 
+/** A server closes a connection that was quiet for some seconds, and installing takes longer than that. */
+test('a report is not sent into a connection that the server has closed meanwhile', async t => {
+  const used = new WeakSet();
+  const server = createServer((q, a) => { if (used.has(q.socket)) return q.socket.destroy(); used.add(q.socket); q.resume().on('end', () => a.writeHead(200, {'Content-Type': 'application/json'}).end('{"ok":true}')); });
+  await new Promise(go => server.listen(0, '127.0.0.1', go));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const board = new Board({url: `http://127.0.0.1:${server.address().port}/`});
+  assert.deepEqual([await board.ask('files', {body: {hashes: []}}), await board.ask('report', {body: {}}), await board.ask('check')], [{ok: true}, {ok: true}, {ok: true}]);
+});
+
 test('what a board says is shown without control characters', async t => {
   const board = await fakeBoard(t), c = await computer(board, {agents: ['cursor']});
   board.give('orchard', FILES, {project: 4, projectName: 'Or\x1b[2Jchard\n'});

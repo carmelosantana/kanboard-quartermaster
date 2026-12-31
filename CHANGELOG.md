@@ -11,6 +11,7 @@
 - Restoring an old version of a package that Git owns makes a proposal.
 - A computer keeps the name typed on the page, unless one is typed on the computer.
 - The command and the timer find Node again after an update moved it.
+- A report after a long install reaches the board. It could be lost until the next sync.
 
 ## 0.1.0 — 2026-12-29
 

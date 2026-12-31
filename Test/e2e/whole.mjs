@@ -169,7 +169,7 @@ async function theRest() {
   const hit = bad.packages.find(p => p.name === 'orchard-notes'), nothing = !(existsSync(via.path('.codex/skills')) ? readdirSync(via.path('.codex/skills')) : []).some(n => n.startsWith('orchard-notes'));
   flip = false;
   const well = await via.json('sync');
-  check('9  a changed byte in a download is refused', nothing && bad.code === 1 && hit.state === 'failed' && well.packages.every(p => p.state === 'current'), `with one bit changed: exit ${bad.code}, orchard-notes ${hit.state}, ${hit.note}\nnothing of it was installed; the others: ${bad.packages.filter(p => p !== hit).map(p => p.name + ' ' + p.state).join(', ')}\nwithout: ${states(well)}`);
+  check('9  a changed byte in a download is refused', nothing && bad.code === 1 && hit.state === 'failed' && well.packages.every(p => p.state === 'current'), `with one bit changed: exit ${bad.code}${bad.away ? ` (${bad.away})` : ''}, orchard-notes ${hit.state}, ${hit.note}\nnothing of it was installed; the others: ${bad.packages.filter(p => p !== hit).map(p => p.name + ' ' + p.state).join(', ')}\nwithout: ${states(well)}`);
   wire.length = 0;
   const times = []; for (let i = 0; i < 10; i++) { const r = await via.json('sync'); times.push(r.traffic[0].ms); }
   const direct = []; for (let i = 0; i < 10; i++) direct.push((await ada.json('sync')).traffic.map(t => t.ms));
