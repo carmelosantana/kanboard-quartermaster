@@ -489,4 +489,33 @@ final class PeopleTest extends QuartermasterTestCase
         // The form ModMenu's getMyAddons accepts: scope is account or project.
         $this->assertSame([['id' => 'skills', 'api' => 1, 'scope' => 'account']], $this->container['hook']->getListeners('beige:addons')[0]());
     }
+
+    /** Work had answers in it before a no could say why. DROP COLUMN gives the table that version 1 made, on every database. */
+    public function testABoardWithAnswersMovesToTheNewestVersion(): void
+    {
+        $id = $this->make()['package']['id'];
+        $this->s->release($id, 1);
+        $this->qm->people->assign($id, 'all');
+        $tree = $this->s->version($id, 1)['tree'];
+        $this->as($this->tom);
+        $this->qm->people->decideHere($id, 1, $tree, true);
+        $this->as($this->vera);
+        $this->qm->people->decide($id, 1, $tree, false);
+        $schema = new \Kanboard\Core\Plugin\SchemaHandler($this->container);
+        $this->container['db']->getConnection()->exec('ALTER TABLE qm_decisions DROP COLUMN reason');
+        $schema->setSchemaVersion('Quartermaster', 1);
+        $rows = fn (): array => $this->qm->db->all('SELECT * FROM qm_decisions ORDER BY id');
+        $before = $rows();
+        $this->assertCount(2, $before);
+        $this->assertArrayNotHasKey('reason', $before[0]);
+
+        $schema->loadSchema('Quartermaster');
+        $this->assertSame(2, $schema->getSchemaVersion('Quartermaster'));
+        $this->assertEquals(array_map(static fn (array $r): array => $r + ['reason' => ''], $before), $rows());
+        $this->assertSame([], $this->qm->people->waitingFor($this->tom), 'nobody is asked twice');
+        $this->qm->people->decide($id, 1, $tree, false, 'We have no trees.');
+        $this->assertSame(['', 'We have no trees.'], array_column($rows(), 'reason'));
+        $schema->loadSchema('Quartermaster');
+        $this->assertSame(['', 'We have no trees.'], array_column($rows(), 'reason'), 'once is enough');
+    }
 }

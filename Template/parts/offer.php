@@ -34,7 +34,7 @@ $changes = $a['compared_to'] > 0 ? t('Changes since you accepted v%d', $a['compa
     <?= $qm->dialog($no, t('Decline %s v%d?', $a['name'], $a['version'])) ?>
         <?= $qm->form('decide', $at + ['tree' => $a['tree'], 'answer' => 'no']) ?>
             <p><?= t('This applies to all your computers.') ?> <?= $a['have'] > 0 ? t('You keep v%d.', $a['have']) : t('Nothing is installed.') ?> <?= t('Those who manage the package can read your reason.') ?></p>
-            <label><?= t('Reason') ?><textarea name="reason" rows="3" maxlength="300" required></textarea></label>
+            <label><?= t('Reason (optional)') ?><textarea name="reason" rows="3" maxlength="300"></textarea></label>
             <div data-slot="toolbar"><button type="submit" class="btn btn-primary"><?= t('Decline version') ?></button><?= $qm->close(t('Cancel')) ?></div>
         </form>
     </dialog>
