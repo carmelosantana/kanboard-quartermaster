@@ -50,6 +50,26 @@ final class DevicesTest extends QuartermasterTestCase
         $this->assertStringNotContainsString($answer['token'], json_encode($this->qm->db->all('SELECT * FROM qm_devices')), 'only its hash is stored');
     }
 
+    /** The name someone typed on the page counts, also when the computer sends its own. One typed on the computer comes later and wins. */
+    public function testTheNameTypedOnThePageStays(): void
+    {
+        $enrol = function (string $typed, array $more): array {
+            $this->as($this->tom);
+            [$status, $answer] = $this->ask('enrol', '', ['code' => $this->qm->devices->invite($typed)['code'], 'name' => 'tom-pc.lan'] + $more);
+            $this->assertSame(200, $status);
+            $this->assertSame($answer['name'], $this->qm->db->value('SELECT name FROM qm_devices WHERE id = ?', [$answer['device_id']]));
+            return $answer;
+        };
+        $this->assertSame('Study', $enrol('Study', ['named' => false])['name']);
+        $this->assertSame('tom-pc.lan', $enrol('Study', ['named' => true])['name']);
+        $this->assertSame('tom-pc.lan', $enrol('', ['named' => false])['name'], 'nobody typed one');
+        $this->assertSame('tom-pc.lan', $enrol('Study', [])['name'], 'a client before 0.1.1 cannot say whose name it is');
+        $this->as($this->tom);
+        $code = $this->qm->devices->invite('Study')['code'];
+        $this->assertSame(400, $this->ask('enrol', '', ['code' => $code, 'name' => 'x', 'named' => 'perhaps'])[0]);
+        $this->assertSame(200, $this->ask('enrol', '', ['code' => $code, 'name' => 'x', 'named' => false])[0], 'the code is still good');
+    }
+
     public function testAComputerThatLeavesIsOffTheListAndItsTokenIsWorthNothing(): void
     {
         [, $token] = $this->ready();

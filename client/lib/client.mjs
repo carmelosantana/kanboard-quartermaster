@@ -19,7 +19,7 @@ import {excludes} from './checkouts.mjs';
 import {oldInstaller} from './old.mjs';
 import {clear, obstacles} from './takeover.mjs';
 
-export const VERSION = '0.1.0';
+export const VERSION = '0.1.1';
 const STAGE = '.quartermaster-stage';
 const SIZE = 'A file has another size than Kanboard announced. Nothing was installed from it.';
 const keyOf = e => `${e.package_id}:${e.project_id}`;
@@ -37,11 +37,13 @@ export class Client {
   enrolled() { const c = this.state.config(); return Boolean(c.token && c.url); }
 
   /** With a one-time code from "My computers". `by` is the program that asks, if it is not the person's own command line. */
-  async enrol({url, code, name = hostname(), by = ''}) {
+  async enrol({url, code, name = '', by = ''}) {
     this.#free(url);
     const board = new Board({url});
-    const got = await board.ask('enrol', {body: {code, name: String(name).slice(0, 80), client: VERSION, platform: this.platform()}});
-    return this.connect({url, token: got.token, user: plain(got.user, 200), device: name, device_id: got.device_id, by});
+    // A name typed here counts most, then one typed on Kanboard, then what this computer calls itself.
+    const own = String(name || hostname()).slice(0, 80);
+    const got = await board.ask('enrol', {body: {code, name: own, named: Boolean(name), client: VERSION, platform: this.platform()}});
+    return this.connect({url, token: got.token, user: plain(got.user, 200), device: plain(got.name, 80) || own, device_id: got.device_id, by});
   }
 
   /** With a token that Kanboard already gave, as Beige Code does it. */

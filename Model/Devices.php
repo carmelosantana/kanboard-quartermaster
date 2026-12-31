@@ -47,7 +47,7 @@ final class Devices
             $code .= $letters[random_int(0, strlen($letters) - 1)];
         }
         $until = $this->app->now() + self::CODE_TIME;
-        $id = $this->add($user, trim((string) $name) === '' ? 'New computer' : $this->name($name), ['code' => hash('sha256', $code), 'code_until' => $until]);
+        $id = $this->add($user, trim((string) $name) === '' ? '' : $this->name($name), ['code' => hash('sha256', $code), 'code_until' => $until]);
         return ['device_id' => $id, 'code' => implode('-', str_split($code, 4)), 'until' => $until];
     }
 
@@ -218,20 +218,23 @@ final class Devices
 
     // For computers
 
-    public function redeem(mixed $code, mixed $name, mixed $client, mixed $platform): array
+    /** $named says that someone typed the name on the computer. Otherwise the one typed with the code counts, when there is one. */
+    public function redeem(mixed $code, mixed $name, mixed $client, mixed $platform, mixed $named = true): array
     {
         $code = is_string($code) ? strtoupper((string) preg_replace('/[^A-Za-z0-9]/', '', $code)) : '';
         $name = $this->name($name);
+        $named = Input::yes($named, 'named');
         $token = $this->token();
-        $row = $this->app->db->write(function () use ($code, $name, $client, $platform, $token): array {
+        $row = $this->app->db->write(function () use ($code, $name, $named, $client, $platform, $token): array {
             $row = strlen($code) === 12 ? $this->app->db->hold('qm_devices', "code = ? AND token = '' AND code_until >= ?", [hash('sha256', $code), $this->app->now()]) : null;
             if ($row === null || !$this->app->access->active((int) $row['user_id'])) {
                 throw new AccessDeniedException();
             }
-            $this->app->db->update('qm_devices', ['token' => hash('sha256', $token), 'code' => '', 'code_until' => 0, 'name' => $name, 'seen_at' => $this->app->now(), 'client' => Input::text($client, 'client', 40), 'platform' => Input::text($platform, 'platform', 40)], (int) $row['id']);
+            $row['name'] = $named || $row['name'] === '' ? $name : $row['name'];
+            $this->app->db->update('qm_devices', ['token' => hash('sha256', $token), 'code' => '', 'code_until' => 0, 'name' => $row['name'], 'seen_at' => $this->app->now(), 'client' => Input::text($client, 'client', 40), 'platform' => Input::text($platform, 'platform', 40)], (int) $row['id']);
             return $row;
         });
-        return ['token' => $token, 'device_id' => (int) $row['id'], 'user' => $this->app->service->username((int) $row['user_id']), 'every' => self::EVERY];
+        return ['token' => $token, 'device_id' => (int) $row['id'], 'user' => $this->app->service->username((int) $row['user_id']), 'name' => $row['name'], 'every' => self::EVERY];
     }
 
     public function byToken(string $token): ?array

@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
 import {existsSync, mkdirSync, symlinkSync} from 'node:fs';
 import {join} from 'node:path';
 import test from 'node:test';
+import {VERSION} from '../../client/lib/client.mjs';
+import {Env} from '../../client/lib/env.mjs';
 import {readTree, treeHash} from '../../client/lib/files.mjs';
 import {timer} from '../../client/lib/timer.mjs';
 import {computer, fakeBoard, get, put, skill} from './kit.mjs';
@@ -80,12 +83,18 @@ test('a computer can want a word of its own before anything new', async t => {
   assert.match(get(c.home, '.codex/skills/orchard-graft/SKILL.md'), /Second/);
 });
 
-test('the timer is two small files, and off takes them away', async t => {
+test('the timer is a few small files, and off takes them away', async t => {
   const c = await computer(await fakeBoard(t));
   const on = await timer(c.client.env, 'on', {minutes: 30});
-  assert.match(get(on.files[0]), /ExecStart="[^"]+" "[^"]+quartermaster\.mjs" sync --quiet/);
+  assert.equal(on.files.length, 3);
+  assert.ok(get(on.files[0]).includes(`ExecStart="/bin/sh" "${on.files[2]}" sync --quiet`), get(on.files[0]));
+  assert.match(get(on.files[2]), /command -v node/, 'it finds Node again after an update');
+  assert.equal(spawnSync('/bin/sh', [on.files[2], 'version'], {env: {HOME: c.home, PATH: process.env.PATH}, encoding: 'utf8'}).stdout.trim(), VERSION);
   assert.match(get(on.files[1]), /OnUnitActiveSec=30min/);
   assert.equal((await timer(c.client.env, 'status')).on, true);
   await timer(c.client.env, 'off');
-  assert.equal(existsSync(on.files[0]), false);
+  assert.deepEqual(on.files.map(f => existsSync(f)), [false, false, false]);
+  const mac = new Env({env: c.vars, platform: 'darwin'}), plist = await timer(mac, 'on');
+  assert.ok(get(plist.files[0]).includes(`<string>/bin/sh</string><string>${plist.files[1]}</string><string>sync</string><string>--quiet</string>`), get(plist.files[0]));
+  assert.equal((await timer(mac, 'off')).on, false);
 });

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
 import {existsSync, readFileSync} from 'node:fs';
+import {hostname} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
 import {fileURLToPath} from 'node:url';
@@ -38,6 +39,19 @@ test('what connected a computer is remembered until it leaves', async t => {
   await cli(c.vars, 'enrol', board.url, 'GOOD');
   board.down = true;
   assert.match((await cli(c.vars, 'leave')).out, /could not be told.*My computers/);
+});
+
+test('the name typed on Kanboard stays, unless one is typed here', async t => {
+  const board = await fakeBoard(t), device = async c => JSON.parse((await cli(c.vars, 'status', '--json')).out).device;
+  const [plain, named, before] = await Promise.all([1, 2, 3].map(() => computer(board, {enrol: false})));
+  board.called = 'Study';
+  assert.match((await cli(plain.vars, 'enrol', board.url, 'GOOD')).out, /as "Study"/);
+  assert.deepEqual([board.enrolled.named, board.enrolled.name, await device(plain)], [false, hostname(), 'Study']);
+  assert.match((await cli(named.vars, 'enrol', board.url, 'GOOD', '--name', 'Desk')).out, /as "Desk"/);
+  assert.deepEqual([board.enrolled.named, board.enrolled.name], [true, 'Desk']);
+  board.called = null; // Kanboard before 0.1.1 does not say
+  await cli(before.vars, 'enrol', board.url, 'GOOD');
+  assert.equal(await device(before), hostname());
 });
 
 test('the command refuses to run a test in the real home folder', async () => {

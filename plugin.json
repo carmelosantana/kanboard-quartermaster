@@ -1,7 +1,7 @@
 {
     "name": "Quartermaster",
     "description": "Keeps agent skills on your Kanboard, with versions, releases and consent, and keeps every computer in step with them.",
-    "version": "0.1.0",
+    "version": "0.1.1",
     "author": "Carmelo Santana",
     "license": "MIT",
     "homepage": "https://github.com/carmelosantana/kanboard-quartermaster",

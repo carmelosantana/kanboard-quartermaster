@@ -69,7 +69,7 @@ final class Door
                 'push' => $this->app->sources->push($body),
                 'propose' => $this->app->proposals->sendBack($body, $device['name']),
                 'leave' => $devices->leave($device),
-                'enrol' => $devices->redeem($body['code'] ?? '', $body['name'] ?? '', $body['client'] ?? '', $body['platform'] ?? ''),
+                'enrol' => $devices->redeem($body['code'] ?? '', $body['name'] ?? '', $body['client'] ?? '', $body['platform'] ?? '', $body['named'] ?? true),
             }, $server);
         } catch (AccessDeniedException) {
             return $this->say($what === 'files' ? 404 : 403, ['error' => $what === 'enrol' ? 'This code is wrong, used or too old. Make a new one under My computers.' : 'That is not there, or not yours.'], $server);

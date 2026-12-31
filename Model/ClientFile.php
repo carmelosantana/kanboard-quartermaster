@@ -44,8 +44,9 @@ final class ClientFile
             const main = join(to, 'quartermaster.mjs'), command = join(home, '.local', 'bin', 'quartermaster'), mark = '# Quartermaster client';
             chmodSync(main, 0o755);
             if (process.platform !== 'win32' && (!existsSync(command) || readFileSync(command, 'utf8').includes(mark))) {
+              const {lasting, launcher} = await import(pathToFileURL(join(to, 'lib', 'node.mjs')));
               mkdirSync(dirname(command), {recursive: true});
-              writeFileSync(command, '#!/bin/sh\\n' + mark + '\\nexec "' + process.execPath + '" "' + main + '" "$@"\\n');
+              writeFileSync(command, launcher({node: lasting(), main}));
               chmodSync(command, 0o755);
             }
             console.log('Quartermaster ' + version + ' is in ' + to);
