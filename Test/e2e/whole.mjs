@@ -48,11 +48,11 @@ async function edited() {
   try {
     await until(() => reads(desk, 'First.') && reads(laptop, 'First.'));
     const his = await pages('ben');
-    await his.submit(his.page('package', {package_id: notes}), 'action=byItself', {});
+    await his.submit(his.page('package', {package_id: notes}), 'action=byItself', {on: '1'});
     const web = await pages('admin');
     await web.submit(web.page('file', {package_id: notes, path: 'skills/prune/SKILL.md'}), 'action=save', {path: 'skills/prune/SKILL.md', text: skill('prune', 'Edited on the board.'), note: 'Edit'});
     const v = (await seeOf('admin', notes)).head;
-    await web.submit(web.page('package', {package_id: notes}), 'action=release', {version: v});
+    await web.submit(web.page('compare', {package_id: notes, from: 1, to: v}), 'action=release', {version: v});
     const ms = await until(() => reads(desk, 'Edited on the board.') && reads(laptop, 'Edited on the board.'));
     check('2  an edit on the board reaches both computers of a person', reads(desk, 'Edited on the board.') && reads(laptop, 'Edited on the board.'), `saved and released as version ${v} on Kanboard's pages; both had it ${Math.round(ms / 1000)} s later, with the client looking once a minute`);
   } finally { for (const l of loops) l.kill('SIGTERM'); await Promise.all(loops.map(l => new Promise(go => l.once('exit', go)))); }

@@ -69,7 +69,7 @@ final class SourcesTest extends QuartermasterTestCase
         for ($i = 0; $i < 100; $i++) {
             $suggest("open $i");
         }
-        $this->refused(fn () => $suggest('one more'), '100 suggestions');
+        $this->refused(fn () => $suggest('one more'), '100 proposals');
         $this->assertSame([100, 101, 101], $kept());
         $this->qm->proposals->decline($this->qm->proposals->proposals()['proposals'][0]['id']);
         $this->assertSame('open', $suggest('one more')['state']);

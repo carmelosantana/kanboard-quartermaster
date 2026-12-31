@@ -29,7 +29,7 @@ $fix = static fn (array $r): array => match ($r['state']) {
             <?php endforeach ?>
         </details>
         <?php endforeach ?>
-        <?php if (!$agent): ?><details class="qm-agent"><summary><?= t('Rename, allow or sign out') ?></summary>
+        <?php if (!$agent): ?><details class="qm-agent"><summary><span><?= t('Rename, allow or sign out') ?></span></summary>
             <?= $qm->form('rename', $id, 'data-slot="toolbar"') ?><input type="text" name="name" value="<?= $qm->raw($d['name']) ?>" maxlength="80" required aria-label="<?= t('Name') ?>"> <button type="submit" class="btn"><?= t('Rename') ?></button></form>
             <p class="qm-muted"><?= $d['may_push'] ? t('This computer may send new versions of the packages you manage from its Git checkouts. Each one waits for a release.') : t('Do you keep skills in a Git checkout there? Then this computer can send them here with "quartermaster push". Each version waits for a release.') ?></p>
             <div data-slot="toolbar"><?= $d['may_push'] ? $qm->button(t('Stop that'), 'letPush', $id + ['on' => 0], 'btn', t('Stop %s from sending packages', $d['name'])) : $qm->button(t('Let it send packages'), 'letPush', $id + ['on' => 1], 'btn', t('Let %s send packages', $d['name'])) ?>

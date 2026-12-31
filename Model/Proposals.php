@@ -71,13 +71,13 @@ final class Proposals
         $base = (int) $row['number'];
         $title = Input::text($title, 'title', 190);
         if ($title === '') {
-            throw new InvalidArgumentException('Say in one line what you suggest.');
+            throw new InvalidArgumentException('Say in one line what you propose.');
         }
         $contents = $this->app->service->changed($package, $base, Input::files($files), Input::paths($leaveOut));
         $had = array_column($this->app->store->files($row['tree']), 3, 3);
         $new = array_sum(array_map(static fn (array $f): int => isset($had[hash('sha256', $f[0])]) ? 0 : strlen($f[0]), $contents));
         if ($new > self::NEW_MAX) {
-            throw new InvalidArgumentException('A suggestion can bring up to 3 MB of new contents. Ask someone who manages this package to save it.');
+            throw new InvalidArgumentException('A proposal can bring up to 3 MB of new contents. Ask someone who manages this package to save it.');
         }
         return $this->app->db->write(function () use ($package, $user, $base, $title, $row, $contents, $note, $device, $new): int {
             $tree = $this->app->store->put($contents);
@@ -99,8 +99,8 @@ final class Proposals
     /** Inside the transaction that adds a suggestion: is there room for it? When only closed ones are in the way, they leave. */
     private function makeRoom(int $user): void
     {
-        foreach ([['author = ?', [$user], self::KEPT, self::KEPT_BYTES, 'You have %d suggestions here, or 30 MB of them. That is as much as Kanboard keeps for one account. Take back one you no longer need, or ask for an answer to them.'],
-            ['0 = ?', [0], self::ALL, self::ALL_BYTES, 'Kanboard keeps no more than %d suggestions, or 1 GB of them, and that much is open. Try again when some are answered.']] as [$whose, $values, $most, $bytes, $says]) {
+        foreach ([['author = ?', [$user], self::KEPT, self::KEPT_BYTES, 'You have %d proposals here, or 30 MB of them. That is as much as Kanboard keeps for one account. Take back one you no longer need, or ask for an answer to them.'],
+            ['0 = ?', [0], self::ALL, self::ALL_BYTES, 'Kanboard keeps no more than %d proposals, or 1 GB of them, and that much is open. Try again when some are answered.']] as [$whose, $values, $most, $bytes, $says]) {
             $kept = fn (string $state): array => array_map(intval(...), $this->app->db->one("SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS size FROM qm_proposals WHERE $whose".$state, $values));
             $all = $kept('');
             if ($all['n'] <= $most && $all['size'] <= $bytes) {
@@ -248,7 +248,7 @@ final class Proposals
         [$row, $package] = $this->need($proposal_id);
         $this->decides($user, $package);
         if ($package['owner'] !== 'board') {
-            throw new InvalidArgumentException('Git owns this package, so bring the change into the repository. The suggestion closes by itself when it arrives from there.');
+            throw new InvalidArgumentException('Git owns this package, so bring the change into the repository. The proposal closes by itself when it arrives from there.');
         }
         return $this->app->db->write(function () use ($row, $package, $user): array {
             $this->close($row, 'accepted', $user);
@@ -289,7 +289,7 @@ final class Proposals
     {
         $this->app->store->lock();
         if ($this->app->db->change("UPDATE qm_proposals SET state = ?, closed_at = ?, closed_by = ? WHERE id = ? AND state = 'open'", [$state, $this->app->now(), $user, (int) $row['id']]) !== 1) {
-            throw new InvalidArgumentException('This suggestion is closed already.');
+            throw new InvalidArgumentException('This proposal is closed already.');
         }
         $this->app->packages->log($this->app->packages->find((int) $row['package_id']), $user, 'proposal '.$state, (int) $row['base'], $row['title'].($reason === '' ? '' : ': '.$reason));
     }

@@ -44,10 +44,14 @@ final class Plugin extends Base
         $this->hook->on('template:project:dropdown', ['template' => 'Quartermaster:parts/project-link']);
         $this->hook->on('template:dashboard:sidebar', ['template' => 'Quartermaster:parts/dashboard-link']);
         $this->hook->on('template:dashboard:show:before-filter-box', ['template' => 'Quartermaster:parts/dashboard']);
-        $this->hook->on('kit:apps', fn (): array => [[
-            'id' => 'quartermaster.skills', 'label' => t('Skills'), 'icon' => 'graduation-cap', 'keywords' => ['skills', 'agents', 'packages', 'computers'],
-            'route' => ['QuartermasterController', 'index', 'plugin' => 'Quartermaster'], 'can' => static fn (array $user): bool => true,
-        ]]);
+        $app = static fn (string $id, string $label, string $icon, string $action, array $keywords): array => [
+            'id' => "quartermaster.$id", 'label' => $label, 'icon' => $icon, 'keywords' => $keywords,
+            'route' => ['QuartermasterController', $action, 'plugin' => 'Quartermaster'], 'can' => static fn (array $user): bool => true,
+        ];
+        $this->hook->on('kit:apps', static fn (): array => [
+            $app('skills', t('Skills'), 'graduation-cap', 'index', ['skills', 'agents', 'packages', 'library']),
+            $app('mine', t('My skills'), 'user-o', 'waiting', ['skills', 'computers', 'accept', 'updates']),
+        ]);
         // Beige Code asks which of its add-ons this Kanboard can serve.
         $this->hook->on('beige:addons', static fn (): array => [['id' => 'skills', 'api' => 1, 'scope' => 'account']]);
     }

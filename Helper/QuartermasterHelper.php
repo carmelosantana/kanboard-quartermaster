@@ -83,7 +83,7 @@ final class QuartermasterHelper extends Base
     public function means(string $state): string
     {
         return match ($state) {
-            'behind' => t('The next sync brings it.'), 'waiting' => t('A newer version needs your answer.'), 'edited' => t('This copy has local changes.'), 'conflict' => t('Both the local copy and the release changed.'), 'declined' => t('You declined the newest version.'),
+            'behind' => t('The next sync brings it.'), 'waiting' => t('This version needs your answer.'), 'edited' => t('This copy has local changes.'), 'conflict' => t('Both the local copy and the release changed.'), 'declined' => t('You declined the newest version.'),
             'unsupported' => t('This agent cannot take all of it.'), 'failed' => t('The last try did not work.'), 'unseen' => t('This computer has been quiet too long to say.'), default => t('No action needed.'),
         };
     }

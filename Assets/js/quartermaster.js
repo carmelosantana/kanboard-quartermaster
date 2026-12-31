@@ -36,7 +36,7 @@ var Quartermaster = (function () {
 	function make(tag, attributes, ...children) {
 		var e = document.createElement(tag);
 		Object.entries(attributes || {}).forEach(([k, v]) => { if (typeof v === 'function') e.addEventListener(k, v); else if (v === true) e.setAttribute(k, ''); else if (v !== false && v != null) e.setAttribute(k, v); });
-		e.append(...children.flat().filter(c => c != null && c !== false));
+		e.append(...children.flat(Infinity).filter(c => c != null && c !== false));
 		return e;
 	}
 	var icon = name => make('i', { class: 'fa fa-' + name + ' fa-fw', 'aria-hidden': 'true' });
@@ -60,6 +60,8 @@ var Quartermaster = (function () {
 		var first = dialog.querySelector('[autofocus], input:not([type=hidden]):not([type=checkbox]), textarea, select');
 		if (first) first.focus();
 	}
+	/* Kanboard's own keys wait while a dialog is open. It would take Escape away from the dialog too. */
+	document.addEventListener('keydown', e => { if (document.querySelector('.qm dialog[open]')) e.stopPropagation(); });
 	/* One that is made here and gone when it closes. work gets the form and may refuse by throwing. */
 	function ask(title, body, action, work, extra) {
 		var said = make('div'), id = 'qm-ask-title';
@@ -231,6 +233,12 @@ var Quartermaster = (function () {
 		all('details[data-qm-keep]', root).forEach(keep);
 	}
 
+	/* An address can name a dialog. The browser does not load the page again when it is on it already. */
+	function named() {
+		var id = location.hash.slice(1), dialog = id && all('.qm dialog.qm-dialog[id]').find(d => d.id === id);
+		if (dialog) { history.replaceState(null, '', location.pathname + location.search); show(dialog); }
+	}
+
 	function start() {
 		var page = document.querySelector('.qm[data-qm-page]');
 		if (!page) return;
@@ -238,8 +246,8 @@ var Quartermaster = (function () {
 		all('[data-qm-drop=form]').forEach(upload);
 		all('[data-qm-drop=new]').forEach(library);
 		all('form[data-qm-filter]').forEach(filter);
-		var asked = location.hash && document.getElementById(decodeURIComponent(location.hash.slice(1)));
-		if (asked && asked.matches('dialog.qm-dialog')) { history.replaceState(null, '', location.pathname + location.search); show(asked); }
+		named();
+		addEventListener('hashchange', named);
 	}
 	document.readyState === 'loading' ? document.addEventListener('DOMContentLoaded', start) : start();
 

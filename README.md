@@ -71,7 +71,7 @@ that name is there already and is not from Quartermaster, it is left alone and r
 
 ## Who may do what
 
-| | Read | Suggest | Save | Release | Say yes |
+| | Read | Propose | Save | Release | Say yes |
 | --- | --- | --- | --- | --- | --- |
 | Everyone with an account | The site's packages | Yes | | | For themselves |
 | Member of a project | Its packages too | Yes | | | For themselves |
@@ -104,11 +104,11 @@ Two things stay up to you. A program you accepted may read the texts next to it,
 before you say yes. And an agent follows a text in plain words too: new commands, addresses and folders in a text are
 listed and ask again, but no list finds every way to say something.
 
-What a computer sends back is a suggestion, also when its person may save. `push` is the one exception. It brings new
+What a computer sends back is a proposal, also when its person may save. `push` is the one exception. It brings new
 versions of packages that Git owns, for the packages its person manages, and they wait for a release like any other. A
 computer may do that only after its person allowed it, one computer at a time.
 
-Whoever may suggest can do so for free, so there is a limit: 3 MB in one suggestion, and 100 suggestions or 30 MB of them for
+Whoever may propose can do so for free, so there is a limit: 3 MB in one proposal, and 100 proposals or 30 MB of them for
 one account. Closed ones make room first.
 
 A manager may let the words that agents save go out without a release by hand. Anything that can run still waits, and the
@@ -143,7 +143,7 @@ the answer someone gave still counts, a no as well as a yes.
 | `quartermaster_release` | What waits for a release, releasing, recalling, choosing agents |
 | `quartermaster_people` | Who gets what |
 | `quartermaster_mine` | Your own packages and computers |
-| `quartermaster_proposals` | Suggestions |
+| `quartermaster_proposals` | Proposals |
 | `quartermaster_sources` | Public GitHub repositories |
 | `quartermaster_removal` | Deleting a package |
 

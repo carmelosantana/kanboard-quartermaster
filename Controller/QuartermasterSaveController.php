@@ -210,7 +210,7 @@ final class QuartermasterSaveController extends BaseController
         $paths = array_values(array_unique([...array_column($files, 'path'), ...$leaveOut]));
         $title = $note !== '' ? mb_strimwidth($note, 0, 120, '…') : (count($paths) === 1 && is_string($paths[0]) ? mb_strimwidth('Change to '.$paths[0], 0, 180, '…') : 'Changes to '.count($paths).' files');
         $made = $qm->proposals->propose($package['id'], $base, $title, $files, $leaveOut);
-        $this->flash->success(t('Your suggestion is here. The package itself did not change.'));
+        $this->flash->success(t('Your proposal is sent. The package itself did not change.'));
         return ['proposal', ['proposal_id' => $made['id']]];
     }
 
@@ -248,7 +248,7 @@ final class QuartermasterSaveController extends BaseController
                 return ['package', ['package_id' => $package['id']], 'versions'];
             }
             $made = $qm->proposals->again($package['id'], $this->field('version'));
-            $this->flash->success(t('Your suggestion is here. The package itself did not change.'));
+            $this->flash->success(t('Your proposal is sent. The package itself did not change.'));
             return ['proposal', ['proposal_id' => $made['id']]];
         });
         $done === null ? $this->to('package', ['package_id' => $this->package()], 'versions') : $this->to(...$done);
@@ -304,14 +304,14 @@ final class QuartermasterSaveController extends BaseController
     public function takeSuggestion(): void
     {
         $this->requirePost();
-        $done = $this->change(fn (): array => $this->qm()->proposals->accept($this->field('proposal_id')), t('Taken over as a new version. It is not released yet.'));
+        $done = $this->change(fn (): array => $this->qm()->proposals->accept($this->field('proposal_id')), t('Accepted as a new draft. It is not released yet.'));
         $done === null ? $this->to('proposal', ['proposal_id' => (int) $this->field('proposal_id')]) : $this->to('package', ['package_id' => $done['proposal']['package_id']]);
     }
 
     public function declineSuggestion(): void
     {
         $this->requirePost();
-        $this->change(fn (): array => $this->qm()->proposals->decline($this->field('proposal_id'), $this->field('reason')), t('The suggestion is closed.'));
+        $this->change(fn (): array => $this->qm()->proposals->decline($this->field('proposal_id'), $this->field('reason')), t('The proposal is closed.'));
         $this->to('proposal', ['proposal_id' => (int) $this->field('proposal_id')]);
     }
 
